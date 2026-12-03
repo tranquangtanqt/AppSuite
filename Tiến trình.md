@@ -344,6 +344,147 @@ bước này thì Start module nào cũng lỗi "Executable not found" (đã g�
 - [ ] Người dùng thử tay Nhật ký server trên server Fujitsu thật (Làm mới → đọc logfile-<thứ>.log, lọc theo user / máy, xuất CSV; Đổi cấu hình log → Về mặc định)
 - [ ] Nhật ký server cho Oracle (khi làm Đợt 4): giữ LogEntry / LogFilter / bảng / xuất, viết phần đọc riêng - Unified Audit
   (UNIFIED_AUDIT_TRAIL, cần audit policy + AUDIT_VIEWER), alert log (V$DIAG_ALERT_EXT), V$SQL; không dùng ASH / AWR (Diagnostics Pack)
+- [ ] **Tìm hiểu A5M2 (A5:SQL Mk-2 2.20.1, `_Soft\a5m2_2.20.1_x64`) để bổ sung DbTools** (2026-11-27):
+  - Không dịch ngược lấy source: exe là mã máy Delphi 12 Win64, chỉ lấy được form / tên class / chuỗi, không ra code Pascal; giấy
+    phép cấm sửa exe / phân tích khoá mã hoá, chép code dịch ngược vào AppSuite là vi phạm bản quyền → tìm hiểu bằng cách quan sát
+    hành vi + đọc câu SQL A5M2 gửi lên server (log PostgreSQL / trang Nhật ký server của DbTools)
+  - [x] Dựng Sandbox (2026-11-27): PostgreSQL 17 `localhost:5432` (trust, `log_statement = all`, `log_line_prefix` có tên ứng dụng
+    để tách câu của A5M2), DB mẫu `shop` (schema public + master, 5 bảng có khoá chính / ngoại, chú thích, index, CHECK, view, hàm +
+    trigger, 3.000 đơn / 7.500 dòng chi tiết), A5M2 + DbTools bản 9c65a90, lối tắt Desktop
+  - Các chức năng cần xem (A5M2 có, DbTools chưa có / mới có 1 phần), mỗi mục ghi: A5M2 làm gì, câu SQL lấy thông tin, đề xuất cho DbTools:
+    - [x] 1. Sơ đồ ER (xem 2026-11-27, GUI Sandbox, giao diện A5M2 tiếng Anh: `HKCU\Software\Embarcadero\Locales` =
+      `ENU`, tiếng Nhật trong Sandbox hiện ô vuông):
+      - A5M2 làm gì: menu Database → ERD → Reverse-Generate ERD: chọn **1 schema**, tick bảng / view, tuỳ chọn tạo quan hệ từ
+        khoá ngoại, **đoán quan hệ theo tên cột + kiểu** (cho DB không khai FK), chú thích DB → tên logic (lấy phần trước `:`,
+        vd "N: mới, S: đã giao" thành tên logic "N"), khổ giấy, font. Kết quả: trang vẽ các bảng xếp 1 hàng, không tự bố trí
+        (đổi mức hiển thị sang "tên logic + vật lý + kiểu" là các hộp đè lên nhau). Menu ERD: mức hiển thị (chỉ tên bảng / khoá /
+        cột / + kiểu / + tên logic), nhiều trang, thêm entity / quan hệ / ghi chú / view / subtype, domain, cột dùng chung, sinh
+        DDL, đồng bộ lại với DB, xuất bảng định nghĩa entity / CSV. File `.a5er` là text UTF-8 dạng INI ([Entity] PName / LName /
+        Field=..., [Relation] Entity1 / Entity2 / Fields1 / Fields2 / RelationType)
+      - Câu SQL đọc catalog (log PostgreSQL, ứng dụng `A5:SQL Mk-2 2.20.1`): danh sách bảng pg_class relkind r/v/m/f/p; chú thích
+        bảng obj_description, cột col_description; FK 1 câu cho cả DB (pg_constraint contype 'f' + pg_attribute 2 phía,
+        array_position ghép cặp cột, confdeltype / confupdtype); mỗi bảng: PK qua information_schema, cột (pg_attribute +
+        format_type + information_schema.columns), UNIQUE, index (pg_index + pg_indexes.indexdef), view pg_views.definition;
+        bảng con partition. Rất nhiều câu `SELECT pa.attname ... CASE WHEN pc.relname` là của driver (đọc metadata kết quả), bỏ qua
+      - Điểm yếu thấy được: chỉ 1 schema mỗi lần → FK `order_item → master.product` (khác schema) không có trên sơ đồ; không tự
+        bố trí; sinh DDL mặc định kiểu RDBMS Oracle, không xuất FK (phải tick), mất CHECK, thêm `comment on column x is 'x'` cho
+        mọi cột
+      - **[Đề xuất · chờ chọn]** cho DbTools (chỉ đọc DB có sẵn, không làm phần thiết kế / sinh DDL vì DbTools đã có DDL kiểu
+        pg_dump): (a) trang Sơ đồ ER: chọn nhiều schema (FK khác schema vẫn nối), lọc bảng, **tự bố trí**, mức hiển thị như A5M2,
+        tên logic từ chú thích, bấm bảng xem cột; (b) **sơ đồ quanh 1 bảng** (chọn bảng → bảng nối với nó 1-2 bước), hợp DB lớn;
+        (c) **đoán quan hệ** khi DB không khai FK (DB mcframe), vẽ nét đứt, người dùng bỏ / giữ; (d) xuất PNG / SVG / Mermaid
+        (dán vào Markdown) / `.a5er` (mở bằng A5M2)
+      - Người dùng chọn (2026-11-27): làm theo đề xuất (a) + (b) + (c), xuất thêm **HTML** để dễ xem; DB thật có khi ~3000 bảng
+        → sơ đồ toàn DB chỉ để nhìn tổng (tên bảng, gom theo schema), cách xem chính là quanh 1 bảng + tìm bảng; HTML 1 file tự
+        chứa (SVG, phóng to / kéo, ô tìm bảng, bấm bảng sáng các bảng nối). Làm sau khi xem hết 7 chức năng A5M2.
+        **Chốt lại cùng ngày: làm trong Rdbms.HtmlGenerator** (đã có HTML + sơ đồ quanh 1 bảng), mục ở phần Rdbms.HtmlGenerator
+    - [x] 2. Bảng định nghĩa bảng (テーブル定義書) (xem 2026-11-27): Database → Generate Table Definition Document: 1 schema,
+      tick bảng / view, xuất **Excel / HTML / Markdown**; tên hệ thống / phân hệ / người lập, chú thích DB → tên logic + ghi chú
+      (cắt ở `:` như ER), tên sheet = tên logic, tuỳ chọn index / ràng buộc / FK / trigger / thông tin riêng RDBMS (pg_tables),
+      vùng in. HTML: index.html (danh sách bên trái) + 1 trang / bảng (thông tin bảng, cột, index, ràng buộc, FK, FK phía PK,
+      trigger, pg_tables). Markdown: 1 file .md / bảng. **Excel cần cài Microsoft Excel** (điều khiển COM; Sandbox không có
+      → lỗi "Invalid variant operation"). SQL: như ER + `information_schema.TRIGGERS`, `pg_tables`, `pg_views`, CHECK.
+      Lỗi thấy được (PG17): mục "FK info" đặt FK vào **bảng được tham chiếu** (customer hiện orders_customer_id_fkey là FK của
+      nó, order_item không có FK nào dù có 2), ràng buộc liệt kê cả NOT NULL tự sinh của PG17 (`2200_16423_1_not_null`).
+      **AppSuite đã có gần đủ ở Rdbms.HtmlGenerator**: HTML tra cứu (FK 2 chiều, index, ràng buộc), Excel テーブル定義書 bằng
+      EPPlus (không cần cài Excel, tiêu đề Nhật / Anh / Việt), kiểm tra thiết kế, so sánh schema, sơ đồ quan hệ quanh 1 bảng
+      (SVG, 1 bước). Thiếu so với A5M2: xuất Markdown, trigger, thông tin riêng RDBMS → việc nhỏ, chờ người dùng chọn
+    - [x] 3. Trình soạn SQL (xem 2026-11-27): **gợi ý** (Ctrl+Space, tự bật sau `.`) khớp 1 phần, gồm từ khoá + bảng kèm chú
+      thích ("order_item <Table> Chi tiết đơn hàng") + **bí danh** (o <Alias> (orders)) + cột của bí danh kèm kiểu, biểu tượng
+      PK / Not Null; KHÔNG gợi ý điều kiện JOIN theo FK. Thông tin gợi ý đọc sẵn lúc kết nối (catalog, không hỏi lại DB mỗi lần
+      gõ). **Định dạng SQL** Ctrl+Q (mỗi mệnh đề 1 dòng, cột / điều kiện thụt vào, `and` đầu dòng; quy tắc chỉnh ở Tuỳ chọn) +
+      gộp 1 dòng Ctrl+Shift+Q. **EXPLAIN** Ctrl+E: cửa sổ riêng, cây nút gập được, Seq Scan tô đỏ, ô Marker, Copy as Text, tab
+      SQL; chỉ chạy `explain <câu>` (không ANALYZE / BUFFERS). Chạy câu: `set STATEMENT_TIMEOUT to 30000` rồi câu; lưới kết quả có
+      Highlighter, Filter, thêm / xoá / sửa dòng, xuất Excel / CSV, giới hạn 10.000 dòng. Thêm: **Sinh chuỗi mã nguồn** (SQL →
+      chuỗi Java / C# StringBuilder / VB / Delphi) và ngược lại **Code stripper** (dán đoạn mã Java / C / VB có SQL trong chuỗi →
+      lấy ra SQL), so sánh kết quả 2 lần chạy (Ctrl+F5), tham số SQL, lịch sử, snippet, chạy từ con trỏ / từ con trỏ trở xuống /
+      tất cả, tô xám dòng "xoá logic", bảng chéo ra Excel.
+      DbTools trang Chạy SQL đang có: READ ONLY mặc định, lưới, giới hạn dòng, Copy / CSV / CsvEditor, lịch sử. **Đề xuất chờ chọn**:
+      (a) gợi ý tên bảng / cột / bí danh (kèm chú thích), thêm điều kiện JOIN theo FK (A5M2 không có); (b) định dạng SQL;
+      (c) EXPLAIN dạng cây, tô nút tốn (Seq Scan trên bảng lớn), tuỳ chọn ANALYZE (chỉ khi câu chỉ đọc); (d) Code stripper / sinh
+      chuỗi mã nguồn (hợp mcframe: SQL trong mã Java); (e) so sánh kết quả 2 lần chạy
+    - [x] 4. Sửa dữ liệu bảng trên lưới, nhập / xuất CSV (xem 2026-11-27): bấm đúp bảng ở cây → tab bảng có các trang Data /
+      Column / Index / Constraint / FK / FK (PK Side) / Trigger / RDBMS specific info / Source. Data: `SELECT * FROM t ORDER BY
+      <PK> limit 10000` (sau `set STATEMENT_TIMEOUT to 30000`), sửa ô (F2) → ✓ Post sinh `UPDATE "public"."customer" SET "phone"
+      = $1 WHERE "customer_id" = $2` (chỉ cột đã sửa, WHERE chỉ theo PK, **không kiểm giá trị cũ** - người khác sửa cùng lúc thì
+      đè, tự commit ngay, không BEGIN), thêm / xoá dòng, Filter, Highlighter, tô màu dòng, tô xám dòng "xoá logic", hiện tên logic.
+      Menu Table: **Import CSV/TSV** (ghép cột bảng ↔ cột CSV kéo lên / xuống, mã hoá, bỏ dòng đầu, gộp nhiều dòng / 1 INSERT
+      (1000), giao dịch cả lần nhập, xoá bảng trước khi nhập, ô trống / chữ tuỳ chọn = NULL; không có cập nhật nếu trùng khoá:
+      CSV có 1 dòng trùng PK → cả lần nhập ROLLBACK, hộp thoại chỉ báo "duplicate key ... customer_pkey", **không nói khoá / dòng
+      nào** dù server có DETAIL "Key (customer_id)=(3)"); **Export** CSV / TSV / XML / JSON / DbUnit / câu INSERT / câu UPDATE,
+      Export to Excel; **Create SQL** (mẫu SELECT / INSERT / UPDATE / DELETE của bảng, tham số `:cột`, chú thích cột, cột lọc /
+      sắp xếp); Create Dummy Data (mục 6); Modify table design. Cây: TRIGGER (11) đếm cả trigger nội bộ của FK (bảng chỉ có 1).
+      DbTools chưa có sửa dữ liệu trên lưới / nhập CSV (Chạy SQL mặc định READ ONLY; Sinh dữ liệu mẫu chỉ ra CSV / INSERT).
+      **Đề xuất chờ chọn**: (a) xem + sửa dữ liệu 1 bảng: mở từ Thông tin DB, sửa ô / thêm / xoá dòng, gom thay đổi → xem trước câu
+      SQL → Áp dụng trong 1 giao dịch, WHERE theo PK + **kiểm giá trị cũ** (báo nếu dòng đã bị người khác đổi), bảng không có PK
+      thì chỉ xem, hồ sơ Production hỏi lại; (b) nhập CSV vào bảng: ghép cột, UTF-8 / Shift-JIS, chế độ Chỉ thêm / **Thêm hoặc cập
+      nhật (ON CONFLICT)** / Xoá hết rồi thêm, chạy thử (ROLLBACK) trước, lỗi báo đúng dòng CSV + khoá trùng; (c) xuất bảng / kết
+      quả ra câu INSERT / UPDATE (DbTools Sinh dữ liệu mẫu đã có INSERT)
+    - [x] 5. Dựng câu truy vấn bằng kéo thả (クエリービルダー) (xem 2026-11-27): SQL → Query Designer (Ctrl+D, chỉ khi đang ở tab
+      Query; ở tab bảng Ctrl+D là "điền ngày hôm nay" vào ô). Dùng thư viện Active Query Builder: đọc ngược câu SQL đang có thành
+      sơ đồ (cây Main / FIELDS / FROM, hộp bảng có ô tích cột + kiểu, lưới Output / Expression / Alias / Sort / Group By /
+      Criteria), cây bảng bên phải (chỉ schema hiện tại), tab SQL (tự định dạng) / Execute / Explain Plan. **Kéo thêm bảng
+      `order_item` vào câu `orders JOIN customer` → sinh `, public.order_item` (tích Đề-các, không JOIN)**: A5M2 không gửi câu đọc FK
+      nào khi dựng truy vấn (log chỉ có `select * from <bảng> a where 0<>0 limit 1` để lấy cột) → không biết quan hệ, người dùng tự
+      kéo nối cột. Hộp bảng mới đè lên hộp cũ, không tự bố trí.
+      **Đề xuất chờ chọn**: không làm trình kéo thả đầy đủ (to, ít dùng); thay bằng **"Dựng SELECT từ bảng"** ở Thông tin DB: chọn
+      bảng gốc → danh sách bảng nối được theo FK (2 chiều, cả khác schema; DB không khai FK dùng quan hệ đoán ở mục ER) → tick thêm
+      → sinh `SELECT ... FROM a JOIN b ON <đủ cặp cột FK>` + bí danh + chú thích cột làm tên cột (`AS "Tên khách"`) → mở sang Chạy
+      SQL. Dùng chung phần đọc FK / đoán quan hệ với sơ đồ ER (Rdbms.HtmlGenerator) và gợi ý JOIN (mục 3a)
+    - [x] 6. Sinh dữ liệu thử (xem 2026-11-27): Table → Create Dummy Data for Testing: 1 bộ đếm Start / End / Step dùng chung cho
+      mọi cột, mỗi cột 1 mẫu định dạng Delphi (`'%d'`, `'%.010d'`, `'TEST%.04d'`) hoặc chữ đặt sẵn NULL / NOW / DATE / TIME /
+      TRUE / FALSE / GUID / FIRSTNAME_JP / LASTNAME_JP / FULLNAME_JP / EMAIL / hằng; không ngẫu nhiên theo khoảng, không lấy giá
+      trị khoá ngoại có sẵn; tuỳ chọn thứ tự ngẫu nhiên, gộp 1000 dòng / INSERT, **xoá hết bảng trước khi sinh**. SQL: `insert
+      into public.customer(...) values ($1..$5),(...)` có tham số, **tự commit**, ghi thẳng giá trị cột serial (sequence không
+      tăng → sau này INSERT thường trùng khoá). Thử `order_item` khoảng 90000-90004 + xoá trước: A5M2 chạy `truncate table`, rồi
+      `delete from`, `delete from ... where 1=1`, rồi INSERT lỗi FK `order_item_order_id_fkey` → **bảng mất hết 7.500 dòng, không
+      sinh được dòng nào** (xoá đã commit trước, không chung giao dịch); hộp lỗi không có DETAIL "Key (order_id)=(90000)".
+      **DbTools Sinh dữ liệu mẫu đã hơn hẳn** (theo kiểu cột, ngẫu nhiên min..max, khoá ngoại lấy giá trị có sẵn, tăng dần sau
+      max, kiểm NOT NULL / độ dài / trùng khoá trước khi ghi, chỉ ra CSV / INSERT, không đụng DB). Thiếu so với A5M2: ghi thẳng
+      vào DB, tên / email giả. **Đề xuất chờ chọn**: (a) nút **Ghi vào DB**: tất cả trong 1 giao dịch (lỗi → ROLLBACK, bảng giữ
+      nguyên), lỗi báo dòng + DETAIL của server, tuỳ chọn "xoá dữ liệu cũ" cũng trong giao dịch đó, hồ sơ Production hỏi lại,
+      xong thì `setval` sequence / identity theo max; (b) cách sinh Tên người / Email / Số điện thoại giả (Việt / Nhật)
+    - [x] 7. So sánh 2 DB / 2 schema (xem 2026-11-27, DB `shop2` = shop + thêm cột `customer.birthday`, `phone` varchar(20) →
+      (30), đổi chú thích `email`, bỏ cột `orders.status`, đổi index, thêm bảng `coupon`, bỏ view, đổi thân hàm trigger):
+      Database → Schema Comparison: chọn 2 kết nối đã đăng ký + schema mỗi bên (kết nối thứ 2 phải Connect, có tuỳ chọn
+      Read-Only Login) → Compare → **chỉ ra chữ** trong ô kết quả: "Schema shop.public does not have table coupon", "different
+      numbers of columns" (không nói thiếu cột nào), "different data type on column phone [varchar(20)], [varchar(30)]",
+      "different names on column 4. [status], [total]" (**so cột theo vị trí** → bỏ 1 cột là báo sai các cột sau), index thiếu ở
+      mỗi bên. **Không thấy**: chú thích đổi, view bị bỏ, hàm đổi thân, trigger, FK, CHECK, sequence; không sinh câu ALTER đồng
+      bộ, không xuất file. SQL: danh sách bảng 1 câu, rồi **mỗi bảng ~6 câu** (cột, PK, UNIQUE, index) × 2 phía → DB 3000 bảng
+      ~36.000 câu. Thêm ở menu Database: Data Transfer between Schemata, Batch Export / Import, Reverse-Generate Object Source,
+      Transaction manager.
+      **AppSuite Rdbms.HtmlGenerator "So sánh schema" đã hơn A5M2** (so cột theo tên, kiểu / độ dài / null / mặc định / PK / mô
+      tả, FK / index / ràng buộc theo định nghĩa, trang HTML, so với lần đọc trước). **Đề xuất chờ chọn** (Rdbms.HtmlGenerator):
+      (a) so thêm view (định nghĩa), hàm / thủ tục (thân), trigger, sequence; (b) sinh script ALTER đồng bộ B → A (chỉ ra file để
+      người dùng xem, không tự chạy); (c) so dữ liệu 2 bảng nhỏ (bảng mã / master) theo PK: dòng thêm / bớt / khác ô
+  - [x] Tổng hợp đề xuất (2026-11-27, chờ người dùng chọn; thứ tự theo ích lợi / công sức):
+    - **Rdbms.HtmlGenerator** (đã chọn ở trên): sơ đồ ER (a)+(b)+(c) + HTML; trigger + thông tin riêng PostgreSQL (làm trước);
+      Markdown (sau). Thêm từ mục 7: so view / hàm / trigger / sequence; script ALTER đồng bộ; so dữ liệu bảng nhỏ
+    - **DbTools - Chạy SQL** (mục 3): ① gợi ý tên bảng / cột / bí danh + điều kiện JOIN theo FK; ② định dạng SQL; ③ EXPLAIN dạng
+      cây (+ ANALYZE cho câu chỉ đọc); ④ Code stripper / sinh chuỗi Java; ⑤ so sánh kết quả 2 lần chạy
+    - **DbTools - Dữ liệu bảng** (mục 4): ⑥ xem + sửa 1 bảng có xem trước SQL, 1 giao dịch, kiểm giá trị cũ; ⑦ nhập CSV (Thêm /
+      Thêm hoặc cập nhật / Xoá rồi thêm, chạy thử, báo đúng dòng lỗi); ⑧ xuất INSERT / UPDATE
+    - **DbTools - Thông tin DB** (mục 5): ⑨ Dựng SELECT từ bảng theo FK → Chạy SQL
+    - **DbTools - Sinh dữ liệu mẫu** (mục 6): ⑩ Ghi vào DB trong 1 giao dịch + setval sequence; ⑪ tên / email / điện thoại giả
+    - Gợi ý của Claude: ①+⑨ (cùng phần FK, dùng hằng ngày với DB mcframe nhiều bảng), ③, ⑦ trước; ⑥ cẩn thận vì ghi DB thật
+    - Người dùng chọn (2026-11-27): làm ①+⑨ trước → đã làm, xem mục dưới. Các đề xuất còn lại vẫn chờ chọn
+    - Ghi chú Sandbox: DB mẫu `shop` sau khi thử đã mất dữ liệu `order_item` (do A5M2 mục 6), thêm 10 khách 5000-5009, DB `shop2`
+      + kết nối A5M2 `localhost/shop2`; dữ liệu `order_item` đã nạp lại (7.500 dòng) khi thử ①+⑨
+- [x] **Chạy SQL: gợi ý tên + JOIN theo khoá ngoại (①); Thông tin DB: Dựng SELECT (⑨)** (2026-11-27, đề xuất từ việc tìm hiểu A5M2):
+  - Chốt phạm vi: Ctrl+Space + tự hiện sau dấu chấm, không gợi ý từ khoá SQL; sau JOIN gợi ý bảng nối theo khoá ngoại, chèn cả
+    bí danh + ON đủ cặp cột; Dựng SELECT đi nhiều bước (tick bảng → hiện bảng nối với nó), NOT NULL lên bảng cha = JOIN, còn lại
+    LEFT JOIN, liệt kê đủ cột (tuỳ chọn AS "chú thích"), thêm xuống cuối ô soạn + bôi đen; chỉ dùng khoá ngoại thật (đoán quan hệ để
+    làm chung với sơ đồ ER ở Rdbms.HtmlGenerator)
+  - Làm: `Core\SqlCatalog` (bảng / cột / khoá ngoại / search_path, bí danh), `Core\SqlCompletion` (ngữ cảnh tại con trỏ),
+    `Core\JoinPlanner` (dựng SELECT), `PgInfo.CatalogAsync` (4 câu cho cả DB), Popup gợi ý ở `QueryPage` + nút ↻ đọc lại, hộp
+    thoại `Views\SelectBuilderDialog` (nút Dựng SELECT trong chi tiết bảng) → `QueryViewModel.Pending`. Thứ tự: bảng cha trước,
+    bảng con sau, theo tên. Cập nhật F1, README
+  - Kết quả: unit test 311/311 (`SqlCompletionTests` 10 + 1 test tích hợp PG17 tạm trên host: danh mục thật, bỏ partition con /
+    cột đã xoá, khoá nhiều cột, câu JOIN / SELECT dựng ra chạy được); GUI Sandbox 27/27 (DB `shop`: Ctrl+Space sau JOIN → JOIN
+    customer theo khoá, gõ `c.` tự hiện cột, lọc khi gõ, Tab / Enter chèn, Esc đóng, không gợi ý trong chuỗi, vị trí dưới dòng
+    đang gõ; Dựng SELECT từ orders: JOIN customer, LEFT JOIN order_item → master.product → hiện master.category, AS chú thích, bỏ
+    tick bỏ cả nhánh, Mở ở Chạy SQL thêm cuối ô + F5 chỉ chạy câu mới)
 
 ## FileTools (module mới — xử lý file text/CSV/log lớn, `Modules/FileTools/PLAN.md`)
 
@@ -1543,6 +1684,15 @@ dùng chọn lượt / mục; nên commit Đợt 1 + 2 trước):
   headless (qua DevTools) 17/17 + bộ cũ 79/79; 300k cột: đọc mẫu ~30 ms như dán tên đủ (lần đầu với bộ bảng mới vẫn
   phải dựng chỉ mục cột như trước: 7.500 bảng ~1,5 s) (2026-11-13)
 - [ ] Thử tay: xuất lại HTML của DB thật → Tra cột hàng loạt, ô Danh sách bảng thử t_ma* / t_*_sub / -*_bk
+- [ ] **Sơ đồ ER (từ việc tìm hiểu A5M2, người dùng chốt 2026-11-27: làm ở đây thay vì trang mới trong DbTools)** - mở rộng
+  sơ đồ quan hệ quanh 1 bảng đang có trong HTML: (a) sơ đồ tổng theo schema (DB thật ~3000 bảng: chỉ tên bảng, tìm bảng,
+  phóng to / kéo, bấm bảng sáng các bảng nối; FK khác schema vẫn nối), (b) quanh 1 bảng 2 bước (hiện 1 bước, tối đa 8 hộp /
+  bên), (c) đoán quan hệ khi DB không khai FK (DB mcframe) theo tên cột + kiểu, nét đứt, giữ / bỏ; mức hiển thị như A5M2, tên
+  logic từ chú thích. Chi tiết A5M2 ở mục DbTools "Tìm hiểu A5M2". Chưa làm - xem hết A5M2 trước
+- [ ] **Trigger + thông tin riêng PostgreSQL** trong HTML / Excel định nghĩa bảng (người dùng chốt 2026-11-27, làm trước Markdown):
+  trigger của bảng (tên, sự kiện, thời điểm, điều kiện, hàm), thông tin riêng PG (owner, tablespace, có index / rule / trigger,
+  RLS như `pg_tables` A5M2 hiện; cân nhắc thêm partition, số dòng ước tính). Chưa làm
+- [ ] Xuất Markdown định nghĩa bảng (1 file / bảng như A5M2) - để khi nâng cấp sau
 
 ## ModuleC
 

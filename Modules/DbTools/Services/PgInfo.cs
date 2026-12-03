@@ -93,6 +93,84 @@ public static class PgInfo
         return result;
     }
 
+    /// <summary>
+    /// Danh mục cho gợi ý / Dựng SELECT: bảng + view (bỏ partition con), cột (kiểu, NOT NULL, khoá chính, chú thích), khoá ngoại
+    /// (bỏ bản chép tự động trên partition con), search_path hiệu lực của kết nối. 4 câu cho cả DB (DB 3000 bảng vẫn nhanh).
+    /// </summary>
+    public static async Task<SqlCatalog> CatalogAsync(NpgsqlConnection c, CancellationToken ct)
+    {
+        var path = new List<string>();
+        await using (var cmd = new NpgsqlCommand("SELECT unnest(current_schemas(false))::text", c))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+        {
+            while (await r.ReadAsync(ct))
+            {
+                path.Add(r.GetString(0));
+            }
+        }
+
+        var columns = new Dictionary<uint, List<CatColumn>>();
+        await using (var cmd = new NpgsqlCommand($"""
+            SELECT a.attrelid, a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, coalesce(col_description(a.attrelid, a.attnum), ''),
+                   coalesce(a.attnum = ANY(i.indkey), false)
+              FROM pg_attribute a
+              JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+              LEFT JOIN pg_index i ON i.indrelid = a.attrelid AND i.indisprimary
+             WHERE c.relkind IN ('r', 'p', 'f', 'v', 'm') AND NOT c.relispartition AND a.attnum > 0 AND NOT a.attisdropped AND {UserSchemas}
+             ORDER BY a.attrelid, a.attnum
+            """, c) { CommandTimeout = 120 })
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+        {
+            while (await r.ReadAsync(ct))
+            {
+                var oid = r.GetFieldValue<uint>(0);
+                if (!columns.TryGetValue(oid, out var list))
+                {
+                    columns[oid] = list = [];
+                }
+                list.Add(new CatColumn(r.GetString(1), r.GetString(2), r.GetBoolean(3), r.GetBoolean(5), r.GetString(4)));
+            }
+        }
+
+        var tables = new List<CatTable>();
+        await using (var cmd = new NpgsqlCommand($"""
+            SELECT c.oid, n.nspname, c.relname, c.relkind::text, coalesce(obj_description(c.oid, 'pg_class'), '')
+              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.relkind IN ('r', 'p', 'f', 'v', 'm') AND NOT c.relispartition AND {UserSchemas}
+             ORDER BY 2, 3
+            """, c))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+        {
+            while (await r.ReadAsync(ct))
+            {
+                var oid = r.GetFieldValue<uint>(0);
+                tables.Add(new CatTable(oid, r.GetString(1), r.GetString(2), r.GetString(3), r.GetString(4), columns.GetValueOrDefault(oid) ?? []));
+            }
+        }
+
+        var keys = new List<CatForeignKey>();
+        await using (var cmd = new NpgsqlCommand("""
+            SELECT k.conname, k.conrelid, k.confrelid,
+                   ARRAY(SELECT a.attname::text FROM unnest(k.conkey) WITH ORDINALITY u(n, o)
+                           JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = u.n ORDER BY u.o),
+                   ARRAY(SELECT a.attname::text FROM unnest(k.confkey) WITH ORDINALITY u(n, o)
+                           JOIN pg_attribute a ON a.attrelid = k.confrelid AND a.attnum = u.n ORDER BY u.o),
+                   EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid = k.conrelid AND a.attnum = ANY(k.conkey) AND NOT a.attnotnull)
+              FROM pg_constraint k
+             WHERE k.contype = 'f' AND k.conparentid = 0
+             ORDER BY 1
+            """, c))
+        await using (var r = await cmd.ExecuteReaderAsync(ct))
+        {
+            while (await r.ReadAsync(ct))
+            {
+                keys.Add(new CatForeignKey(r.GetString(0), r.GetFieldValue<uint>(1), r.GetFieldValue<string[]>(3), r.GetFieldValue<uint>(2),
+                    r.GetFieldValue<string[]>(4), r.GetBoolean(5)));
+            }
+        }
+        return new SqlCatalog(tables, keys, path);
+    }
+
     public static async Task<long> CountRowsAsync(NpgsqlConnection c, string schema, string table, CancellationToken ct)
     {
         await using var cmd = new NpgsqlCommand($"SELECT count(*) FROM {PgSql.QuoteIdent(schema)}.{PgSql.QuoteIdent(table)}", c) { CommandTimeout = 0 };

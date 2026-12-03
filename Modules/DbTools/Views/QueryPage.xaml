@@ -6,6 +6,7 @@
     xmlns:views="using:DbTools.Views"
     xmlns:vm="using:DbTools.ViewModels"
     xmlns:models="using:DbTools.Models"
+    xmlns:core="using:DbTools.Core"
     NavigationCacheMode="Required">
 
     <Grid Padding="24,12" RowSpacing="8">
@@ -29,6 +30,8 @@
         <Grid Grid.Row="1" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" MaxWidth="420" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
@@ -66,9 +69,17 @@
                     <KeyboardAccelerator Key="F5" />
                 </Button.KeyboardAccelerators>
             </Button>
-            <Button Grid.Column="4" VerticalAlignment="Bottom" Content="Huỷ" Command="{x:Bind ViewModel.CancelCommand}"
+            <Button x:Name="ExplainButton" Grid.Column="4" VerticalAlignment="Bottom" Click="Explain_Click" IsEnabled="{x:Bind ViewModel.IsIdle, Mode=OneWay}"
+                    AutomationProperties.AutomationId="QueryExplainButton" AutomationProperties.Name="Kế hoạch"
+                    ToolTipService.ToolTip="EXPLAIN câu đang có con trỏ (hoặc đoạn bôi đen, 1 câu) → thẻ Kế hoạch dạng cây - Ctrl+E. Luôn chỉ đọc + ROLLBACK.">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon Glyph="&#xE9D9;" FontSize="14" />
+                    <TextBlock Text="Kế hoạch" />
+                </StackPanel>
+            </Button>
+            <Button Grid.Column="5" VerticalAlignment="Bottom" Content="Huỷ" Command="{x:Bind ViewModel.CancelCommand}"
                     AutomationProperties.AutomationId="QueryCancelButton" ToolTipService.ToolTip="Dừng câu đang chạy (rollback)" />
-            <Button Grid.Column="5" VerticalAlignment="Bottom" AutomationProperties.AutomationId="QueryHistoryButton" AutomationProperties.Name="Lịch sử câu"
+            <Button Grid.Column="6" VerticalAlignment="Bottom" AutomationProperties.AutomationId="QueryHistoryButton" AutomationProperties.Name="Lịch sử câu"
                     ToolTipService.ToolTip="200 câu chạy gần nhất - bấm 1 câu để nạp lại vào ô soạn">
                 <StackPanel Orientation="Horizontal" Spacing="6">
                     <FontIcon Glyph="&#xE81C;" FontSize="14" />
@@ -112,6 +123,11 @@
                     </Flyout>
                 </Button.Flyout>
             </Button>
+            <Button Grid.Column="7" VerticalAlignment="Bottom" Click="ReloadCatalog_Click" AutomationProperties.AutomationId="QueryReloadCatalog"
+                    AutomationProperties.Name="Đọc lại tên bảng để gợi ý"
+                    ToolTipService.ToolTip="Đọc lại tên bảng / cột / khoá ngoại dùng cho gợi ý (Ctrl+Space) - khi DB vừa thêm / đổi bảng">
+                <FontIcon Glyph="&#xE72C;" FontSize="14" />
+            </Button>
         </Grid>
 
         <TextBlock Grid.Row="2" Text="{x:Bind ViewModel.WriteWarning, Mode=OneWay}" Foreground="#DC2626" FontWeight="SemiBold" TextWrapping="Wrap"
@@ -119,9 +135,40 @@
 
         <TextBox x:Name="Editor" Grid.Row="3" AcceptsReturn="True" TextWrapping="NoWrap" FontFamily="Consolas" FontSize="13" IsSpellCheckEnabled="False"
                  Text="{x:Bind ViewModel.SqlText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" PreviewKeyDown="Editor_PreviewKeyDown"
+                 TextChanged="Editor_TextChanged" SelectionChanged="Editor_SelectionChanged" LostFocus="Editor_LostFocus"
                  ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                 PlaceholderText="SELECT * FROM ...;   (nhiều câu cách nhau bằng ;  -  Ctrl+Enter / F5 để chạy)"
+                 PlaceholderText="SELECT * FROM ...;   (nhiều câu cách nhau bằng ;  -  Ctrl+Enter / F5 để chạy, Ctrl+Space gợi ý tên)"
                  AutomationProperties.AutomationId="QueryEditor" AutomationProperties.Name="Câu SQL" />
+
+        <!-- Gợi ý tên: hiện ngay dưới con trỏ; danh sách không nhận focus (bàn phím vẫn ở ô soạn: ↑↓ chọn, Enter / Tab chèn, Esc đóng). -->
+        <Popup x:Name="CompletionPopup" Grid.Row="3" HorizontalAlignment="Left" VerticalAlignment="Top" ShouldConstrainToRootBounds="True">
+            <Border Width="520" BorderThickness="1" CornerRadius="6" Padding="2"
+                    BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}" Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}">
+                <ListView x:Name="CompletionList" MaxHeight="260" SelectionMode="Single" IsItemClickEnabled="True" ItemClick="CompletionList_ItemClick"
+                          AllowFocusOnInteraction="False" IsTabStop="False" AutomationProperties.AutomationId="CompletionList" AutomationProperties.Name="Gợi ý">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="MinHeight" Value="26" />
+                            <Setter Property="Padding" Value="8,1" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="core:CompletionItem">
+                            <Grid ColumnSpacing="8" AutomationProperties.Name="{x:Bind Label}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="46" />
+                                    <ColumnDefinition Width="Auto" MaxWidth="300" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="{x:Bind KindText}" FontSize="11" Opacity="0.6" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="{x:Bind Label}" FontFamily="Consolas" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Column="2" Text="{x:Bind Detail}" FontSize="12" Opacity="0.65" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+            </Border>
+        </Popup>
 
         <TextBlock Grid.Row="4" Text="{x:Bind ViewModel.Status, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                    Foreground="{x:Bind StatusBrush(ViewModel.StatusIsError), Mode=OneWay}" AutomationProperties.AutomationId="QueryStatus" />
@@ -136,6 +183,7 @@
             <SelectorBar x:Name="Tabs" SelectionChanged="Tabs_SelectionChanged" AutomationProperties.AutomationId="QueryTabs">
                 <SelectorBarItem Text="Kết quả" IsSelected="True" />
                 <SelectorBarItem Text="Thông báo" />
+                <SelectorBarItem Text="Kế hoạch" />
             </SelectorBar>
             <Button Grid.Column="1" VerticalAlignment="Center" Content="Chép dòng đã chọn" Click="CopySelected_Click" IsEnabled="{x:Bind ViewModel.HasTable, Mode=OneWay}"
                     AutomationProperties.AutomationId="CopySelectedButton" ToolTipService.ToolTip="Dòng đang chọn trong bảng (Ctrl / Shift + bấm để chọn nhiều) kèm tiêu đề - dán vào Excel được. Ctrl+C trong bảng cũng được." />
@@ -194,6 +242,69 @@
                          FontFamily="Consolas" FontSize="12" ScrollViewer.VerticalScrollBarVisibility="Auto"
                          Visibility="{x:Bind views:Ui.TabVisible(ViewModel.Tab, 1), Mode=OneWay}"
                          AutomationProperties.AutomationId="QueryMessages" AutomationProperties.Name="Thông báo" />
+
+                <!-- Kế hoạch: cây nút EXPLAIN (thụt theo cấp, ▸ / ▾ gập mở), đỏ = tốn nhiều / Seq Scan bảng lớn, cam = ước lượng lệch / ghi đĩa -->
+                <Grid Padding="8,6" RowSpacing="6" Visibility="{x:Bind views:Ui.TabVisible(ViewModel.Tab, 2), Mode=OneWay}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <CheckBox Content="Chạy thật (ANALYZE + BUFFERS)" IsChecked="{x:Bind ViewModel.ExplainAnalyze, Mode=TwoWay}" MinWidth="0"
+                                  AutomationProperties.AutomationId="ExplainAnalyzeBox"
+                                  ToolTipService.ToolTip="Chạy thật câu để đo thời gian / số dòng thật của từng nút. Vẫn trong giao dịch chỉ đọc + ROLLBACK: câu ghi bị từ chối, DB không đổi. Câu chậm thì mất đúng thời gian đó (giới hạn ở Cài đặt)." />
+                        <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.PlanSummary, Mode=OneWay}" TextWrapping="Wrap" VerticalAlignment="Center" Opacity="0.85"
+                                   IsTextSelectionEnabled="True" AutomationProperties.AutomationId="PlanSummary" />
+                        <Button Grid.Column="2" Content="Chép kế hoạch" Click="CopyPlan_Click" IsEnabled="{x:Bind ViewModel.HasPlan, Mode=OneWay}"
+                                AutomationProperties.AutomationId="CopyPlanButton" ToolTipService.ToolTip="Kế hoạch dạng chữ giống EXPLAIN của psql - để gửi người khác" />
+                    </Grid>
+                    <ListView x:Name="PlanList" Grid.Row="1" ItemsSource="{x:Bind ViewModel.PlanRows}" SelectionMode="Single"
+                              SelectedItem="{x:Bind ViewModel.SelectedPlanRow, Mode=TwoWay}" KeyDown="PlanList_KeyDown" DoubleTapped="PlanList_DoubleTapped"
+                              AutomationProperties.AutomationId="PlanList" AutomationProperties.Name="Kế hoạch">
+                        <ListView.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="MinHeight" Value="28" />
+                                <Setter Property="Padding" Value="6,0" />
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            </Style>
+                        </ListView.ItemContainerStyle>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="vm:PlanRow">
+                                <Grid ColumnSpacing="8" AutomationProperties.Name="{x:Bind Description}" ToolTipService.ToolTip="{x:Bind Description}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="150" />
+                                        <ColumnDefinition Width="120" />
+                                        <ColumnDefinition Width="70" />
+                                        <ColumnDefinition Width="96" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Orientation="Horizontal" Margin="{x:Bind Indent}" Spacing="4">
+                                        <Border Width="4" Height="16" CornerRadius="2" Background="{x:Bind views:Ui.PlanBrush(Flag)}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{x:Bind Glyph}" Width="14" VerticalAlignment="Center" Tapped="PlanGlyph_Tapped" />
+                                        <TextBlock Text="{x:Bind Title}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                   Foreground="{x:Bind views:Ui.PlanTextBrush(Flag)}" />
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="1" Text="{x:Bind Estimate}" FontSize="12" Opacity="0.7" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="2" Text="{x:Bind Actual}" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Grid.Column="3" Text="{x:Bind Time}" FontSize="12" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                                    <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                        <Border Width="{x:Bind BarWidth}" Height="8" CornerRadius="2" Background="{x:Bind views:Ui.PlanBrush(Flag)}" />
+                                        <TextBlock Text="{x:Bind Percent}" FontSize="12" />
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
+                    <TextBox Grid.Row="2" Height="110" Text="{x:Bind ViewModel.PlanDetail, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+                             FontFamily="Consolas" FontSize="12" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                             AutomationProperties.AutomationId="PlanDetail" AutomationProperties.Name="Chi tiết nút" />
+                </Grid>
             </Grid>
         </Border>
     </Grid>

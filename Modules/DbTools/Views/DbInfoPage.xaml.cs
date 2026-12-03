@@ -73,6 +73,27 @@ public sealed partial class DbInfoPage : Page
         }
     }
 
+    private async void BuildSelect_Click(object sender, RoutedEventArgs e)
+    {
+        if (await ViewModel.SelectRootAsync() is not { } found || ViewModel.LoadedProfile is not { } profile)
+        {
+            return;
+        }
+        var (action, sql) = await SelectBuilderDialog.ShowAsync(XamlRoot, found.Catalog, found.Root);
+        if (action == SelectBuilderAction.Open)
+        {
+            QueryViewModel.Pending = (profile, ViewModel.LoadedDatabase, sql);
+            App.MainWindow?.ShowPage("QueryPage");
+        }
+        else if (action == SelectBuilderAction.Copy)
+        {
+            var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            data.SetText(sql);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
+            ViewModel.Status = "Đã chép câu SELECT (dán vào trang Chạy SQL / công cụ khác).";
+        }
+    }
+
     private void DbBox_Loaded(object sender, RoutedEventArgs e) => Ui.RefreshEditableText(sender, e);
 
     private async void DbBox_DropDownOpened(object sender, object e) => await ViewModel.LoadDatabasesAsync();

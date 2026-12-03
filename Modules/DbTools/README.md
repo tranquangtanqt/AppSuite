@@ -16,8 +16,8 @@ Chạy riêng: `dotnet run --project Modules\DbTools\DbTools.csproj` hoặc mở
 |---|---|
 | **Chạy thư mục SQL** | Đọc thư mục (gồm thư mục con) → danh sách file theo thứ tự chạy → Kiểm tra / Chạy thử / Chạy |
 | **Sao lưu / Khôi phục** | Dump (pg_dump), Restore (pg_restore / psql), Copy DB (TEMPLATE cùng server / dump-restore khác server) |
-| **Thông tin DB** | Tra cứu cấu trúc (thay DBeaver, chỉ đọc): tổng quan, bảng (cột, index, ràng buộc, trigger, DDL), view / hàm / trigger / sequence / extension + định nghĩa |
-| **Chạy SQL** | Ô soạn câu SQL → bảng kết quả; mặc định chỉ đọc (BEGIN READ ONLY ... ROLLBACK), công tắc Cho phép ghi (hỏi lại, Production gõ tên DB); giới hạn dòng, Huỷ, chép TSV, Xuất CSV đủ dòng (CsvEditor), lịch sử 200 câu |
+| **Thông tin DB** | Tra cứu cấu trúc (thay DBeaver, chỉ đọc): tổng quan, bảng (cột, index, ràng buộc, trigger, DDL), view / hàm / trigger / sequence / extension + định nghĩa; Dựng SELECT từ bảng + bảng nối theo khoá ngoại → Chạy SQL |
+| **Chạy SQL** | Ô soạn câu SQL → bảng kết quả; mặc định chỉ đọc (BEGIN READ ONLY ... ROLLBACK), công tắc Cho phép ghi (hỏi lại, Production gõ tên DB); giới hạn dòng, Huỷ, chép TSV, Xuất CSV đủ dòng (CsvEditor), lịch sử 200 câu; gợi ý tên bảng / cột / bí danh + JOIN theo khoá ngoại (Ctrl+Space, tự hiện sau dấu chấm) |
 | **Sinh dữ liệu mẫu** | Từ vài dòng mẫu (bảng trong DB / file CSV) sinh N dòng giả → CSV và / hoặc INSERT (không ghi vào DB) |
 | **Phiên kết nối** | Ai đang kết nối vào DB nào (pg_stat_activity), ai chặn ai + khoá đang chờ, chạy bao lâu, lọc phiên bận, tự làm mới 5 giây; huỷ câu đang chạy, ngắt phiên đã chọn / ngắt hết, gỡ phiên đang chặn |
 | **Cài đặt** (cuối menu) | Thời gian chờ kết nối (5 - 120 giây, mặc định 15, mọi hồ sơ / mọi trang), thư mục dump, thư mục PostgreSQL client, Sao lưu trước khi chạy, thư mục dữ liệu của app |
@@ -145,6 +145,15 @@ trang - lọc / sắp làm phía app:
 - **Tìm trong mã nguồn** (tab cuối Đối tượng khác, 2026-11-20): `PgInfo.SourcesAsync` đọc 1 lần định nghĩa mọi view + hàm /
   procedure (bỏ hàm của extension; chữ giống hệt ô Định nghĩa nên số dòng / vị trí khớp), `SourceSearch.Find` (cả từ, phân biệt
   hoa thường) tìm phía app; chọn kết quả → `DbInfoPage.Highlight` bôi đen + cuộn tới chỗ khớp đầu. Đọc lại thì bỏ bộ nhớ đệm.
+- **Dựng SELECT** (nút trong chi tiết bảng, 2026-11-27): `DbInfoViewModel.SelectRootAsync` đọc danh mục cả DB 1 lần
+  (`PgInfo.CatalogAsync`, xem Chạy SQL → Gợi ý tên; bấm Đọc thì đọc lại) → `Views\SelectBuilderDialog` (tạo bằng code, ScrollViewer)
+  dùng `Core\JoinPlanner`: nút 0 = bảng gốc, mỗi bước = (nút cha, khoá ngoại, hướng); `Candidates()` = khoá ngoại 2 hướng của mọi
+  nút (bảng cha trước, rồi theo tên), bỏ đường quay lại đúng khoá vừa đi và cách nối đã chọn; `Add` đặt bí danh
+  (`SqlCatalog.MakeAlias`: chữ đầu mỗi phần tên, trùng / từ khoá thì thêm số) + kiểu JOIN (lên cha qua khoá NOT NULL → JOIN; khoá
+  cho phép NULL / xuống bảng con / sau 1 LEFT JOIN → LEFT JOIN); `Remove` bỏ cả nhánh nối tiếp, đánh số lại nút cha. `Sql(commentNames)`
+  liệt kê `bí_danh.cột` từng bảng (tuỳ chọn `AS "dòng đầu chú thích"`), ON đủ mọi cặp cột (`OnCondition`). Mở ở Chạy SQL:
+  `QueryViewModel.Pending` (hồ sơ, database, câu) → `TakePending` thêm xuống cuối ô soạn (cách 1 dòng trống), trang bôi đen câu
+  mới (`DispatcherQueue` Low sau khi binding cập nhật). Database đang xem khác database của hồ sơ thì dòng trạng thái nhắc.
 
 ## Sinh dữ liệu mẫu
 
@@ -205,6 +214,22 @@ văn từng câu, biết chính xác câu nào lỗi.
 - **Lịch sử** `Services\QueryHistory` → `Data\History\queries.json`, 200 câu, cùng câu + cùng server thì đưa lên đầu; ô soạn nhớ ở
   `settings.json` (`QueryDraft`, lưu khi rời trang / đóng cửa sổ / chạy), giới hạn dòng `QueryMaxRows`.
 - Production: chỉ đọc không hỏi; cho phép ghi → `ProductionGuard.ForQuery` = gõ tên database. Đổi server → công tắc tự tắt.
+- **Gợi ý tên** (2026-11-27): `PgInfo.CatalogAsync` 4 câu cho cả DB: `current_schemas(false)` (search_path hiệu lực sau khi
+  `Pg.OpenAsync` đặt schema hồ sơ), cột (`pg_attribute` + `format_type`, NOT NULL, PK qua `pg_index.indisprimary`, `col_description`),
+  bảng / view (relkind r p f v m, bỏ partition con), khoá ngoại (`pg_constraint` contype f, `conparentid = 0` bỏ bản chép trên
+  partition con, cặp cột theo `unnest ... WITH ORDINALITY`, có cột cho phép NULL) → `Core\SqlCatalog` (`Find` theo search_path, rồi
+  tên duy nhất ở schema khác, so đúng chữ trước rồi không phân biệt hoa thường; `NameFor` bỏ schema khi viết không schema vẫn ra
+  đúng bảng). `QueryViewModel.CatalogAsync` nhớ theo hồ sơ (Id + server + schema), nút ↻ đọc lại. `Core\SqlCompletion.Suggest(text,
+  caret, catalog)`: bỏ khi con trỏ trong chuỗi / "..." / chú thích (`InsideStringOrComment` theo `SqlSplitter`); chỉ xét câu chứa
+  con trỏ (tách ; bằng `SqlLexer`); `TableRefs` đọc tên sau FROM / JOIN / UPDATE / INTO / TABLE / dấu phẩy trong FROM, `[schema.]tên
+  [AS] bí_danh` (bỏ chữ đang gõ). Ngữ cảnh: `x.` → cột của bí danh / bảng x hoặc bảng của schema x; sau JOIN → `JoinItems` (khoá
+  ngoại của các bảng đã có tới bảng chưa có, bảng cha trước, chèn `bảng bí_danh ON đủ cặp cột`) rồi mọi bảng; sau ON → điều kiện
+  nối bảng nhắc cuối với bảng khác; sau FROM / , → bảng chèn kèm bí danh; chỗ khác → cột các bảng trong câu (nhiều bảng thì
+  `bí_danh.cột`), bí danh, bảng. Lọc: khớp đầu tên (cả phần sau dấu chấm) trước, rồi chứa trong tên / chú thích; tối đa 200.
+  Giao diện (`QueryPage`): Popup cùng ô lưới với ô soạn, vị trí `TextBox.GetRectFromCharacterIndex`, ListView
+  `AllowFocusOnInteraction=False` (bàn phím ở lại ô soạn); `PreviewKeyDown` ↑↓ PageUp/Down / Enter / Tab / Esc khi đang mở, Ctrl+Space
+  mở; `TextChanged` thêm đúng 1 ký tự là `.` → mở, đang mở thì lọc lại; con trỏ lùi quá đầu chữ / bôi đen / mất focus → đóng; chèn
+  bằng `Select` + `SelectedText`.
 
 ## Cấu hình server (2026-11-26)
 
@@ -384,6 +409,12 @@ transaction huỷ câu không gỡ được, ngắt phiên thì B chạy tiếp.
 `ServerSettingsTests` / `PgSettingsIntegrationTests` (Cấu hình server): kiểm giá trị theo kiểu, câu ALTER SYSTEM (nháy, danh sách,
 tên lạ bị chặn), nhóm / nguồn / lọc, lưu ý; trên PostgreSQL thật (superuser): đọc > 200 thông số, áp 4 câu + câu lỗi dừng đúng chỗ,
 max_connections chờ khởi động lại, RESET về như cũ, đọc đặt riêng ALTER ROLE ... IN DATABASE ... SET.
+
+`SqlCompletionTests` (gợi ý tên + Dựng SELECT): tìm bảng theo search_path / schema khác, bí danh, cột sau `x.`, bảng sau FROM / dấu
+phẩy, JOIN theo khoá ngoại (cha trước, bỏ bảng đã có, khác schema), ON, chỉ câu chứa con trỏ, không gợi ý trong chuỗi / chú thích;
+JoinPlanner 2 hướng, nhiều bước, kiểu JOIN, bỏ cả nhánh, khoá tự tham chiếu / nhiều cột, câu SELECT + AS chú thích.
+`PgIntegrationTests.Catalog_reads_tables_columns_and_foreign_keys_for_completion`: đọc danh mục thật (bỏ partition con / cột đã xoá,
+khoá nhiều cột đúng cặp, khoá trên partition cha) và câu JOIN / SELECT dựng ra chạy được.
 
 `QuickQueryTests` / `PgQueryIntegrationTests` (trang Chạy SQL): chọn đoạn + đếm dòng, chặn lệnh giao dịch, câu nào đọc qua cursor,
 dạng giá trị, TSV, lịch sử; trên PostgreSQL thật: giới hạn dòng qua cursor, chỉ đọc từ chối DELETE (25006) DB không đổi, ghi lỗi

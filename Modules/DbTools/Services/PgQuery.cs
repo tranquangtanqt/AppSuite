@@ -75,6 +75,57 @@ public static class PgQuery
         return new(results, table, allowWrite, total.ElapsedMilliseconds);
     }
 
+    /// <summary>
+    /// EXPLAIN 1 câu (Kế hoạch): luôn BEGIN READ ONLY ... ROLLBACK, kể cả khi đang cho phép ghi - EXPLAIN thường xem được cả câu
+    /// ghi (không chạy), ANALYZE câu ghi bị PostgreSQL từ chối (25006) nên không lỡ tay sửa dữ liệu. Sau đó hỏi số dòng ước lượng
+    /// (reltuples) của các bảng bị Seq Scan để biết bảng lớn.
+    /// </summary>
+    public static async Task<PlanResult> ExplainAsync(ConnectionProfile p, string sql, bool analyze, int timeoutSeconds, CancellationToken ct)
+    {
+        await using var c = await Pg.OpenAsync(p, ct);
+        await ExecAsync(c, "BEGIN READ ONLY", ct);
+        try
+        {
+            if (timeoutSeconds > 0)
+            {
+                await ExecAsync(c, $"SET LOCAL statement_timeout = {timeoutSeconds * 1000L}", ct);
+            }
+            string json;
+            await using (var cmd = new NpgsqlCommand(ExplainPlan.ExplainSql(sql, analyze), c))
+            {
+                json = Convert.ToString(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture) ?? "[]";
+            }
+            var plan = ExplainPlan.Parse(json);
+            var names = ExplainPlan.SeqScanRelations(plan).ToArray();
+            if (names.Length == 0)
+            {
+                return plan;
+            }
+            var rows = new Dictionary<string, double>(StringComparer.Ordinal);
+            await using (var cmd = new NpgsqlCommand("""
+                SELECT n, greatest(c.reltuples, 0)::float8 FROM unnest($1::text[]) n
+                  JOIN pg_class c ON c.oid = to_regclass(quote_ident(n))
+                """, c))
+            {
+                cmd.Parameters.Add(new NpgsqlParameter { Value = names });
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                while (await r.ReadAsync(ct))
+                {
+                    rows[r.GetString(0)] = r.GetDouble(1);
+                }
+            }
+            return ExplainPlan.Parse(json, rows);
+        }
+        catch (PostgresException ex) when (ex.SqlState == "57014" && ex.MessageText.Contains("statement timeout", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Quá {timeoutSeconds} giây (giới hạn ở trang Cài đặt) - đã dừng. Bỏ tích ANALYZE để chỉ xem ước lượng.", ex);
+        }
+        finally
+        {
+            await RollbackAsync(c);
+        }
+    }
+
     /// <summary>Lỗi hết giờ (57014 do statement_timeout) ghi rõ giới hạn.</summary>
     private static string Describe(Exception ex, int timeoutSeconds) =>
         ex is PostgresException { SqlState: "57014" } pg && pg.MessageText.Contains("statement timeout", StringComparison.OrdinalIgnoreCase)

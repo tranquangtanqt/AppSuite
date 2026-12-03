@@ -34,6 +34,24 @@ internal static class Ui
 
     public static Brush FolderBrush => Orange;
 
+    /// <summary>Vạch / thanh % của nút Kế hoạch: đỏ = tốn nhiều, cam = cần xem, không cờ = xanh dương nhạt.</summary>
+    public static Brush PlanBrush(Core.PlanFlag flag) => flag switch
+    {
+        Core.PlanFlag.Hot => Red,
+        Core.PlanFlag.Warn => Orange,
+        _ => PlanBlue,
+    };
+
+    /// <summary>Chữ tiêu đề nút Kế hoạch: đỏ / cam theo cờ, không cờ = màu chữ thường.</summary>
+    public static Brush PlanTextBrush(Core.PlanFlag flag) => flag switch
+    {
+        Core.PlanFlag.Hot => Red,
+        Core.PlanFlag.Warn => Orange,
+        _ => (Brush)Microsoft.UI.Xaml.Application.Current.Resources["TextFillColorPrimaryBrush"],
+    };
+
+    private static readonly Brush PlanBlue = new SolidColorBrush(ColorHelper.FromArgb(0x80, 0x25, 0x63, 0xEB));
+
     /// <summary>Viền ô gõ: đỏ khi gõ sai cách, không thì viền mặc định của TextBox.</summary>
     public static Brush InvalidBorder(bool invalid) =>
         invalid ? Red : (Brush)Microsoft.UI.Xaml.Application.Current.Resources["TextControlBorderBrush"];

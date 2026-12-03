@@ -38,11 +38,21 @@ public sealed partial class QueryPage : Page
     {
         base.OnNavigatedTo(e);
         ViewModel.EnsureProfile();
+        if (ViewModel.TakePending() is { } added)
+        {
+            // Đợi ô soạn nhận chữ mới (binding) rồi mới bôi đen câu vừa thêm
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                Editor.Focus(FocusState.Programmatic);
+                Editor.Select(added.Start, added.Length);
+            });
+        }
     }
 
     protected override void OnNavigatedFrom(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
     {
         base.OnNavigatedFrom(e);
+        CloseCompletion();
         ViewModel.SaveDraft();
     }
 
@@ -71,15 +81,242 @@ public sealed partial class QueryPage : Page
 
     private Task RunAsync() => ViewModel.RunAsync(Editor.SelectedText, Editor.SelectionStart);
 
-    /// <summary>Ctrl+Enter trong ô soạn = Chạy (Enter thường vẫn xuống dòng).</summary>
+    /// <summary>Ctrl+Enter trong ô soạn = Chạy (Enter thường vẫn xuống dòng). Ctrl+Space = gợi ý; khi danh sách gợi ý đang mở:
+    /// ↑↓ / PageUp / PageDown chọn, Enter / Tab chèn, Esc đóng.</summary>
     private async void Editor_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Enter && Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
-                .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down))
+        var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
+        if (CompletionPopup.IsOpen && !ctrl)
+        {
+            var count = CompletionList.Items.Count;
+            var move = e.Key switch
+            {
+                VirtualKey.Down => 1,
+                VirtualKey.Up => -1,
+                VirtualKey.PageDown => 8,
+                VirtualKey.PageUp => -8,
+                _ => 0,
+            };
+            if (move != 0 && count > 0)
+            {
+                e.Handled = true;
+                CompletionList.SelectedIndex = Math.Clamp(CompletionList.SelectedIndex + move, 0, count - 1);
+                CompletionList.ScrollIntoView(CompletionList.SelectedItem);
+                return;
+            }
+            if (e.Key is VirtualKey.Enter or VirtualKey.Tab && CompletionList.SelectedItem is CompletionItem item)
+            {
+                e.Handled = true;
+                AcceptCompletion(item);
+                return;
+            }
+            if (e.Key == VirtualKey.Escape)
+            {
+                e.Handled = true;
+                CloseCompletion();
+                return;
+            }
+        }
+        if (e.Key == VirtualKey.Enter && ctrl)
         {
             e.Handled = true;
+            CloseCompletion();
             await RunAsync();
         }
+        else if (e.Key == VirtualKey.Space && ctrl)
+        {
+            e.Handled = true;
+            await ShowCompletionAsync(true);
+        }
+        else if (e.Key == VirtualKey.E && ctrl)
+        {
+            e.Handled = true;
+            CloseCompletion();
+            await ExplainAsync();
+        }
+    }
+
+    // ----- Kế hoạch -----
+
+    private async void Explain_Click(object sender, RoutedEventArgs e) => await ExplainAsync();
+
+    private Task ExplainAsync() => ViewModel.ExplainAsync(Editor.SelectedText, Editor.SelectionStart, Editor.SelectionStart);
+
+    private void PlanGlyph_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: PlanRow row })
+        {
+            e.Handled = true;
+            ViewModel.TogglePlanNode(row);
+        }
+    }
+
+    private void PlanList_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (ViewModel.SelectedPlanRow is { } row)
+        {
+            ViewModel.TogglePlanNode(row);
+        }
+    }
+
+    /// <summary>← gập, → mở, Enter / Space đổi.</summary>
+    private void PlanList_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (ViewModel.SelectedPlanRow is not { HasChildren: true } row)
+        {
+            return;
+        }
+        var collapsed = row.Glyph == "▸";
+        if (e.Key is VirtualKey.Enter or VirtualKey.Space || e.Key == VirtualKey.Left && !collapsed || e.Key == VirtualKey.Right && collapsed)
+        {
+            e.Handled = true;
+            ViewModel.TogglePlanNode(row);
+            PlanList.Focus(FocusState.Keyboard);
+        }
+    }
+
+    private void CopyPlan_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.PlanText() is { } text)
+        {
+            SetClipboard(text);
+            ViewModel.PlanCopied();
+        }
+    }
+
+    // ----- Gợi ý tên -----
+
+    private CompletionResult? _completion;
+    private int _lastLength;
+    private bool _inserting;
+
+    private async void ReloadCatalog_Click(object sender, RoutedEventArgs e)
+    {
+        CloseCompletion();
+        await ViewModel.CatalogAsync(reload: true);
+    }
+
+    /// <summary>Gõ dấu chấm (thêm đúng 1 ký tự) → mở gợi ý; đang mở thì lọc lại theo chữ vừa gõ.</summary>
+    private async void Editor_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        var text = Editor.Text;
+        var typedOne = text.Length == _lastLength + 1;
+        _lastLength = text.Length;
+        if (_inserting)
+        {
+            return;
+        }
+        if (CompletionPopup.IsOpen)
+        {
+            RefreshCompletion(false);
+        }
+        else if (typedOne && Editor.SelectionStart > 0 && Editor.SelectionStart <= text.Length && text[Editor.SelectionStart - 1] == '.'
+            && Editor.FocusState != FocusState.Unfocused)
+        {
+            await ShowCompletionAsync(false);
+        }
+    }
+
+    /// <summary>Con trỏ ra khỏi chữ đang gợi ý (bấm chỗ khác / ← quá đầu chữ) → đóng.</summary>
+    private void Editor_SelectionChanged(object sender, RoutedEventArgs e)
+    {
+        if (CompletionPopup.IsOpen && !_inserting && _completion is { } c
+            && (Editor.SelectionStart < c.Start || Editor.SelectionLength > 0))
+        {
+            CloseCompletion();
+        }
+    }
+
+    private void Editor_LostFocus(object sender, RoutedEventArgs e) => CloseCompletion();
+
+    /// <summary><paramref name="manual"/>: bấm Ctrl+Space (không có gợi ý thì báo ở dòng trạng thái).</summary>
+    private async Task ShowCompletionAsync(bool manual)
+    {
+        if (await ViewModel.CatalogAsync() is null)
+        {
+            return;
+        }
+        RefreshCompletion(manual);
+    }
+
+    private void RefreshCompletion(bool manual)
+    {
+        var catalog = ViewModel.CachedCatalog;
+        var result = catalog is null ? null : SqlCompletion.Suggest(Editor.Text, Editor.SelectionStart, catalog);
+        if (result is null || result.Items.Count == 0)
+        {
+            CloseCompletion();
+            if (manual && catalog is not null)
+            {
+                ViewModel.NoSuggestion(result is null);
+            }
+            return;
+        }
+        _completion = result;
+        CompletionList.ItemsSource = result.Items;
+        CompletionList.SelectedIndex = 0;
+        CompletionList.ScrollIntoView(result.Items[0]);
+        PlaceCompletion(result.Start);
+        CompletionPopup.IsOpen = true;
+    }
+
+    /// <summary>Đặt danh sách ngay dưới chữ đang gõ (toạ độ trong ô soạn - Popup nằm cùng ô lưới với ô soạn).</summary>
+    private void PlaceCompletion(int start)
+    {
+        var x = 8.0;
+        var y = 24.0;
+        try
+        {
+            if (Editor.Text.Length > 0)
+            {
+                var index = Math.Min(start, Editor.Text.Length - 1);
+                var rect = Editor.GetRectFromCharacterIndex(index, start >= Editor.Text.Length);
+                (x, y) = (rect.X, rect.Bottom + 2);
+            }
+        }
+        catch (ArgumentException)
+        {
+            // vị trí không đo được (ô chưa dựng xong): để mặc định
+        }
+        CompletionPopup.HorizontalOffset = Math.Clamp(x, 0, Math.Max(0, Editor.ActualWidth - 520));
+        CompletionPopup.VerticalOffset = Math.Clamp(y, 0, Math.Max(0, Editor.ActualHeight));
+    }
+
+    private void CompletionList_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is CompletionItem item)
+        {
+            AcceptCompletion(item);
+        }
+    }
+
+    private void AcceptCompletion(CompletionItem item)
+    {
+        if (_completion is not { } c)
+        {
+            return;
+        }
+        _inserting = true;
+        try
+        {
+            Editor.Select(c.Start, Math.Min(c.Length, Editor.Text.Length - c.Start));
+            Editor.SelectedText = item.Insert;
+            Editor.Select(c.Start + item.Insert.Length, 0);
+        }
+        finally
+        {
+            _inserting = false;
+        }
+        _lastLength = Editor.Text.Length;
+        CloseCompletion();
+        Editor.Focus(FocusState.Programmatic);
+    }
+
+    private void CloseCompletion()
+    {
+        CompletionPopup.IsOpen = false;
+        _completion = null;
     }
 
     // ----- Bảng kết quả -----

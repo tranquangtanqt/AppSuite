@@ -406,6 +406,7 @@ public sealed partial class DbInfoViewModel : ObservableObject
             var objects = await PgInfo.ObjectsAsync(c, cts.Token);
             _loadedProfile = profile;
             _loadedDatabase = database;
+            _catalog = null; // Đọc lại thì Dựng SELECT cũng đọc lại khoá ngoại
 
             Overview.Clear();
             Overview.Add(new InfoLine("Database", $"{overview.Database} trên {profile.Host}:{profile.Port}"));
@@ -579,6 +580,46 @@ public sealed partial class DbInfoViewModel : ObservableObject
 
     [RelayCommand]
     private void CloseDetail() => IsDetailOpen = false;
+
+    // ----- Dựng SELECT (bảng đang xem + bảng nối theo khoá ngoại) -----
+
+    private SqlCatalog? _catalog;
+
+    /// <summary>Bảng đang xem chi tiết trong danh mục (đọc danh mục cả DB lần đầu, nhớ tới lần bấm Đọc sau). null = lỗi / không thấy.</summary>
+    public async Task<(SqlCatalog Catalog, CatTable Root)?> SelectRootAsync()
+    {
+        if (_detailRow is not { } row || _loadedProfile is null || IsBusy)
+        {
+            return null;
+        }
+        IsBusy = true;
+        try
+        {
+            if (_catalog is null)
+            {
+                Status = "Đang đọc bảng / cột / khoá ngoại của cả database...";
+                using var cts = new CancellationTokenSource(Pg.Within(2 * 60));
+                await using var c = await PgInfo.OpenAsync(_loadedProfile, _loadedDatabase, cts.Token);
+                _catalog = await PgInfo.CatalogAsync(c, cts.Token);
+            }
+            if (_catalog.Tables.FirstOrDefault(t => t.Oid == row.Item.Oid) is not { } root)
+            {
+                Status = $"Không thấy {DetailTitle} trong danh mục (vừa bị xoá / đổi tên?) - bấm Đọc để tải lại.";
+                return null;
+            }
+            Status = $"Dựng SELECT từ {DetailTitle}: {_catalog.LinksOf(root).Count} khoá ngoại nối trực tiếp.";
+            return (_catalog, root);
+        }
+        catch (Exception ex)
+        {
+            Status = "Không đọc được khoá ngoại: " + Pg.Describe(ex);
+            return null;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
 
     private bool CanCountRows => IsIdle && IsDetailOpen;
 

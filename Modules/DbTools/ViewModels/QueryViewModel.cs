@@ -25,6 +25,39 @@ public sealed class QueryHistoryRow(QueryRecord record)
     public bool Success => Record.Success;
 }
 
+/// <summary>1 dòng của cây Kế hoạch (1 nút EXPLAIN): thụt theo cấp, ▸ / ▾ khi có nút con.</summary>
+public sealed class PlanRow(PlanNode node, bool collapsed)
+{
+    public PlanNode Node { get; } = node;
+
+    public Microsoft.UI.Xaml.Thickness Indent => new(Node.Depth * 18, 0, 0, 0);
+
+    public string Glyph => Node.Children.Count == 0 ? string.Empty : collapsed ? "▸" : "▾";
+
+    public bool HasChildren => Node.Children.Count > 0;
+
+    public string Title => Node.Title;
+
+    public PlanFlag Flag => Node.Flag;
+
+    public string Estimate => $"{Node.PlanRows:N0} dòng · chi phí {Node.TotalCost:N0}";
+
+    public string Actual => Node.TotalActualRows is { } rows
+        ? $"{rows:N0} dòng{(Node.Loops > 1 ? $" · {Node.Loops:N0} lần" : string.Empty)}"
+        : string.Empty;
+
+    public string Time => Node.SelfMs is { } ms ? $"{ms:N1} ms" : string.Empty;
+
+    public string Percent => Node.Percent is { } p ? $"{p:0}%" : string.Empty;
+
+    /// <summary>Thanh ngang theo % thời gian (tối đa 60 DIP).</summary>
+    public double BarWidth => Math.Round((Node.Percent ?? 0) * 0.6, 1);
+
+    /// <summary>Tên cho UIA / chú thích: tiêu đề + số liệu + lý do tô màu.</summary>
+    public string Description => string.Join(" · ", new[] { Title, Estimate, Actual, Time, Percent }.Where(s => s.Length > 0))
+        + (Node.Reasons.Count > 0 ? " · " + string.Join("; ", Node.Reasons) : string.Empty);
+}
+
 /// <summary>
 /// Trang "Chạy SQL": ô soạn câu → Chạy (đoạn đang chọn, không chọn thì cả ô) trong 1 giao dịch chỉ đọc (mặc định) hoặc cho
 /// phép ghi (hỏi lại, Production phải gõ tên DB) → bảng kết quả của câu trả về dòng cuối, thẻ Thông báo từng câu. Copy / Xuất
@@ -294,6 +327,232 @@ public sealed partial class QueryViewModel : ObservableObject
     }
 
     public void LoadFromHistory(QueryHistoryRow row) => SqlText = row.Record.Sql;
+
+    // ----- Kế hoạch (EXPLAIN dạng cây) -----
+
+    private PlanResult? _plan;
+    private readonly HashSet<int> _collapsed = [];
+
+    public ObservableCollection<PlanRow> PlanRows { get; } = [];
+
+    /// <summary>Tích = EXPLAIN (ANALYZE, BUFFERS): chạy thật câu để đo (vẫn chỉ đọc + ROLLBACK).</summary>
+    [ObservableProperty]
+    private bool _explainAnalyze;
+
+    [ObservableProperty]
+    private string _planSummary = "Bấm Kế hoạch (Ctrl+E): EXPLAIN câu đang có con trỏ (hoặc đoạn bôi đen, 1 câu). Tích ANALYZE để chạy thật và đo thời gian.";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PlanDetail))]
+    private PlanRow? _selectedPlanRow;
+
+    public bool HasPlan => _plan is not null;
+
+    /// <summary>Ô dưới cây: số liệu + lý do tô màu + mọi thuộc tính của nút đang chọn.</summary>
+    public string PlanDetail
+    {
+        get
+        {
+            if (SelectedPlanRow?.Node is not { } n)
+            {
+                return _plan is null ? string.Empty : "Chọn 1 nút để xem chi tiết (điều kiện lọc, index, buffers, sort / hash...).";
+            }
+            var lines = new List<string> { n.Title, ExplainPlan.Numbers(n) };
+            if (n.SelfMs is { } self)
+            {
+                lines.Add($"Thời gian riêng nút này (trừ nút con): {self:N3} ms ({n.Percent:0.#}% cả câu)");
+            }
+            lines.AddRange(n.Reasons.Select(r => (n.Flag == PlanFlag.Hot ? "🔴 " : "🟠 ") + r));
+            lines.AddRange(n.Details.Select(d => $"{d.Key}: {d.Value}"));
+            return string.Join(Environment.NewLine, lines);
+        }
+    }
+
+    /// <summary>Kế hoạch: <paramref name="selected"/> = đoạn bôi đen (trống = câu chứa <paramref name="caret"/>).</summary>
+    public async Task ExplainAsync(string? selected, int selectionStart, int caret)
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+        if (Profile is not { } profile)
+        {
+            SetStatus("Chưa có kết nối - thêm ở trang Kết nối.", true);
+            return;
+        }
+        var (sql, line, error) = ExplainPlan.Pick(SqlText, selected, selectionStart, caret);
+        if (sql is null)
+        {
+            SetStatus(error!, true);
+            return;
+        }
+        var analyze = ExplainAnalyze;
+        SaveDraft();
+        IsBusy = true;
+        _cts = new CancellationTokenSource();
+        SetStatus($"Đang {(analyze ? "chạy thật (ANALYZE, chỉ đọc)" : "lấy kế hoạch")} câu ở dòng {line}...", false);
+        try
+        {
+            var plan = await Task.Run(() => PgQuery.ExplainAsync(profile, sql, analyze, AppState.Settings.QueryTimeoutSeconds, _cts.Token));
+            _plan = plan;
+            _collapsed.Clear();
+            RefreshPlanRows();
+            SelectedPlanRow = PlanRows.FirstOrDefault(r => r.Node == plan.Slowest) ?? PlanRows.FirstOrDefault(r => r.Flag == PlanFlag.Hot)
+                ?? PlanRows.FirstOrDefault();
+            PlanSummary = ExplainPlan.Summary(plan);
+            Tab = 2;
+            SetStatus($"Kế hoạch câu ở dòng {line}: {PlanSummary}" + (analyze ? " - đã ROLLBACK, DB không đổi." : "."), false);
+            _log.LogInformation("Kế hoạch {Mode} trên {Target}: {Summary}", analyze ? "ANALYZE" : "ước lượng", profile.Target, PlanSummary);
+        }
+        catch (OperationCanceledException)
+        {
+            SetStatus("Đã huỷ.", true);
+        }
+        catch (Exception ex)
+        {
+            var message = Pg.Describe(ex);
+            Messages = $"Dòng {line}: {message}";
+            SetStatus($"Không lấy được kế hoạch (dòng {line}): {message}"
+                + (analyze && ReadOnlyViolation(message) ? " ANALYZE chạy thật câu nên câu ghi bị chặn (luôn chỉ đọc) - bỏ tích ANALYZE để xem ước lượng." : string.Empty), true);
+        }
+        finally
+        {
+            IsBusy = false;
+            _cts?.Dispose();
+            _cts = null;
+            OnPropertyChanged(nameof(HasPlan));
+        }
+    }
+
+    private void RefreshPlanRows()
+    {
+        var selected = SelectedPlanRow?.Node;
+        PlanRows.Clear();
+        if (_plan is null)
+        {
+            return;
+        }
+        void Add(PlanNode n)
+        {
+            var collapsed = _collapsed.Contains(n.Id);
+            PlanRows.Add(new PlanRow(n, collapsed));
+            if (!collapsed)
+            {
+                n.Children.ForEach(Add);
+            }
+        }
+        Add(_plan.Root);
+        SelectedPlanRow = PlanRows.FirstOrDefault(r => r.Node == selected);
+    }
+
+    /// <summary>Gập / mở nút con.</summary>
+    public void TogglePlanNode(PlanRow row)
+    {
+        if (!row.HasChildren)
+        {
+            return;
+        }
+        if (!_collapsed.Add(row.Node.Id))
+        {
+            _collapsed.Remove(row.Node.Id);
+        }
+        RefreshPlanRows();
+        SelectedPlanRow = PlanRows.FirstOrDefault(r => r.Node == row.Node);
+    }
+
+    /// <summary>Kế hoạch dạng chữ (giống psql) để chép.</summary>
+    public string? PlanText() => _plan is null ? null : ExplainPlan.ToText(_plan);
+
+    public void PlanCopied() => SetStatus("Đã chép kế hoạch dạng chữ (giống EXPLAIN của psql).", false);
+
+    // ----- Gợi ý tên (danh mục bảng / cột / khoá ngoại, đọc 1 lần cho mỗi hồ sơ + schema) -----
+
+    private SqlCatalog? _catalog;
+    private string _catalogKey = string.Empty;
+    private Task<SqlCatalog?>? _catalogLoad;
+
+    private static string CatalogKey(ConnectionProfile p) => $"{p.Id}|{p.Target}|{p.SchemaText}";
+
+    /// <summary>Danh mục đã đọc của hồ sơ đang chọn (null = chưa đọc / đã đổi hồ sơ) - lọc lại khi gõ không cần chờ.</summary>
+    public SqlCatalog? CachedCatalog => Profile is { } p && _catalogKey == CatalogKey(p) ? _catalog : null;
+
+    /// <summary>Ctrl+Space mà không có gì để gợi ý.</summary>
+    public void NoSuggestion(bool inTextOrComment) =>
+        SetStatus(inTextOrComment ? "Con trỏ đang ở trong chuỗi / chú thích - không gợi ý." : "Không có tên nào khớp để gợi ý.", false);
+
+    /// <summary>Danh mục cho gợi ý; chưa có thì đọc (search_path theo schema của hồ sơ). <paramref name="reload"/>: đọc lại.</summary>
+    public async Task<SqlCatalog?> CatalogAsync(bool reload = false)
+    {
+        if (Profile is not { } profile)
+        {
+            SetStatus("Chưa có kết nối - thêm ở trang Kết nối.", true);
+            return null;
+        }
+        var key = CatalogKey(profile);
+        if (!reload && _catalog is not null && _catalogKey == key)
+        {
+            return _catalog;
+        }
+        if (_catalogLoad is { IsCompleted: false } && _catalogKey == key)
+        {
+            return await _catalogLoad;
+        }
+        _catalogKey = key;
+        _catalog = null;
+        _catalogLoad = LoadCatalogAsync(profile);
+        var catalog = await _catalogLoad;
+        if (_catalogKey == key)
+        {
+            _catalog = catalog;
+        }
+        return catalog;
+    }
+
+    private async Task<SqlCatalog?> LoadCatalogAsync(ConnectionProfile profile)
+    {
+        SetStatus($"Đang đọc tên bảng / cột / khoá ngoại của {profile.Target} để gợi ý...", false);
+        try
+        {
+            using var cts = new CancellationTokenSource(Pg.Within(2 * 60));
+            var catalog = await Task.Run(async () =>
+            {
+                await using var c = await Pg.OpenAsync(profile, cts.Token);
+                return await PgInfo.CatalogAsync(c, cts.Token);
+            });
+            SetStatus($"Gợi ý tên: {catalog.Tables.Count:N0} bảng / view, {catalog.ForeignKeys.Count:N0} khoá ngoại của {profile.Target}. "
+                + "Ctrl+Space để gợi ý, gõ dấu chấm sau bí danh để chọn cột.", false);
+            return catalog;
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Không đọc được tên bảng để gợi ý: " + Pg.Describe(ex), true);
+            return null;
+        }
+    }
+
+    /// <summary>Câu dựng ở Thông tin DB → Dựng SELECT, chờ trang Chạy SQL nhận (hồ sơ, database của trang Thông tin DB, câu).</summary>
+    public static (ConnectionProfile Profile, string Database, string Sql)? Pending { get; set; }
+
+    /// <summary>Nhận câu chờ: chọn hồ sơ đó, chèn câu xuống cuối ô soạn (cách 1 dòng trống). Trả vị trí + độ dài để trang bôi đen.</summary>
+    public (int Start, int Length)? TakePending()
+    {
+        if (Pending is not { } p)
+        {
+            return null;
+        }
+        Pending = null;
+        if (Profiles.Contains(p.Profile))
+        {
+            Profile = p.Profile;
+        }
+        var before = SqlText.TrimEnd();
+        var prefix = before.Length == 0 ? string.Empty : before + "\r\r";
+        SqlText = prefix + p.Sql;
+        SetStatus(!string.Equals(p.Database, p.Profile.Database.Trim(), StringComparison.Ordinal)
+            ? $"Đã thêm câu dựng từ database {p.Database} - lưu ý: trang này chạy trên database của hồ sơ ({p.Profile.Database})."
+            : "Đã thêm câu SELECT vào cuối ô soạn (đang bôi đen) - bấm Chạy để chạy riêng câu này.", false);
+        return (prefix.Length, p.Sql.Length);
+    }
 
     [RelayCommand]
     private void ClearHistory()

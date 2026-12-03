@@ -352,4 +352,101 @@ public sealed class PgIntegrationTests : IAsyncLifetime
         Assert.StartsWith("PostgreSQL ", ok);
         Assert.Contains("28P01", Pg.Describe(ex)); // invalid_password
     }
+
+    [Fact]
+    public async Task Explain_reads_plan_tree_flags_big_seq_scan_and_never_writes()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Server), "Chưa đặt DBTOOLS_TEST_PG.");
+        await ExecAsync("""
+            CREATE TABLE big (id int PRIMARY KEY, grp int, note text);
+            INSERT INTO big SELECT g, g % 50, 'n' || g FROM generate_series(1, 20000) g;
+            ANALYZE big;
+            """);
+
+        // Không ANALYZE: ước lượng, Seq Scan bảng 20.000 dòng (lọc còn ít) vẫn đỏ nhờ reltuples
+        var plan = await PgQuery.ExplainAsync(_profile, "SELECT * FROM big WHERE note = 'n5'", false, 60, CancellationToken.None);
+        Assert.False(plan.Analyze);
+        var scan = Assert.Single(plan.All(), n => n.NodeType == "Seq Scan");
+        Assert.Equal("Seq Scan on big", scan.Title);
+        Assert.Equal(PlanFlag.Hot, scan.Flag);
+        Assert.Equal("(note = 'n5'::text)", scan.Detail("Filter"));
+
+        // ANALYZE + BUFFERS: có thời gian, số dòng thật, buffers; theo khoá chính thì dùng index, không đỏ vì bảng lớn
+        plan = await PgQuery.ExplainAsync(_profile, "SELECT grp, count(*) FROM big WHERE id < 100 GROUP BY grp ORDER BY 2 DESC", true, 60, CancellationToken.None);
+        Assert.True(plan.Analyze);
+        Assert.NotNull(plan.ExecutionMs);
+        var read = Assert.Single(plan.All(), n => n.Relation == "big");
+        Assert.NotEqual("Seq Scan", read.NodeType);
+        Assert.DoesNotContain(read.Reasons, r => r.Contains("đọc tuần tự", StringComparison.Ordinal));
+        Assert.Contains(plan.All(), n => n.Details.Any(d => d.Key == "Shared Hit Blocks"));
+        Assert.Equal(99, plan.All().Where(n => n.Relation == "big").Sum(n => n.TotalActualRows));
+        Assert.Contains("Execution Time:", ExplainPlan.ToText(plan), StringComparison.Ordinal);
+
+        // EXPLAIN thường câu ghi: xem được, không chạy; ANALYZE câu ghi: bị chặn (chỉ đọc), DB không đổi
+        plan = await PgQuery.ExplainAsync(_profile, "DELETE FROM big WHERE grp = 1", false, 60, CancellationToken.None);
+        Assert.Equal("Delete on big", plan.Root.Title);
+        var ex = await Assert.ThrowsAsync<Npgsql.PostgresException>(() => PgQuery.ExplainAsync(_profile, "DELETE FROM big", true, 60, CancellationToken.None));
+        Assert.Equal("25006", ex.SqlState);
+        Assert.Equal(20000L, await ScalarAsync("SELECT count(*) FROM big"));
+
+        // Hết giờ: báo rõ giới hạn
+        var slow = await Assert.ThrowsAsync<InvalidOperationException>(() => PgQuery.ExplainAsync(_profile, "SELECT pg_sleep(3)", true, 1, CancellationToken.None));
+        Assert.Contains("Quá 1 giây", slow.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Catalog_reads_tables_columns_and_foreign_keys_for_completion()
+    {
+        Assert.SkipWhen(string.IsNullOrEmpty(Server), "Chưa đặt DBTOOLS_TEST_PG.");
+        await ExecAsync("""
+            CREATE SCHEMA master;
+            CREATE TABLE master.product (product_id int PRIMARY KEY, name text NOT NULL);
+            COMMENT ON TABLE master.product IS 'Sản phẩm';
+            CREATE TABLE orders (order_id int, branch int, note text, PRIMARY KEY (order_id, branch));
+            COMMENT ON COLUMN orders.note IS 'Ghi chú';
+            CREATE TABLE order_item (order_id int NOT NULL, branch int NOT NULL, product_id int REFERENCES master.product,
+                FOREIGN KEY (order_id, branch) REFERENCES orders);
+            ALTER TABLE order_item ADD COLUMN tmp int;
+            ALTER TABLE order_item DROP COLUMN tmp;
+            """);
+        await ExecAsync("""
+            CREATE TABLE log_p (id int, at date, ref int REFERENCES master.product) PARTITION BY RANGE (at);
+            CREATE TABLE log_p_2026 PARTITION OF log_p FOR VALUES FROM ('2026-01-01') TO ('2027-01-01');
+            CREATE VIEW v_orders AS SELECT order_id FROM orders;
+            """);
+
+        await using var c = await Pg.OpenAsync(_profile, CancellationToken.None);
+        var catalog = await PgInfo.CatalogAsync(c, CancellationToken.None);
+
+        Assert.Contains("public", catalog.SearchPath);
+        Assert.Equal(["product", "log_p", "order_item", "orders", "v_orders"], catalog.Tables.Select(t => t.Name)); // bỏ partition con
+        var item = catalog.Find(null, "order_item")!;
+        Assert.Equal(["order_id", "branch", "product_id"], item.Columns.Select(x => x.Name)); // bỏ cột đã xoá
+        var orders = catalog.Find(null, "orders")!;
+        Assert.Equal([true, true, false], orders.Columns.Select(x => x.IsPrimaryKey));
+        Assert.Equal("Ghi chú", orders.Columns[2].Comment);
+        Assert.Equal("Sản phẩm", catalog.Find("master", "product")!.Comment);
+        Assert.True(catalog.Find(null, "v_orders")!.IsView);
+
+        // khoá nhiều cột giữ đúng thứ tự cặp; khoá trên bảng partition cha có, bản chép trên partition con thì không
+        var multi = Assert.Single(catalog.ForeignKeys, k => k.FromOid == item.Oid && k.ToOid == orders.Oid);
+        Assert.Equal(["order_id", "branch"], multi.FromColumns);
+        Assert.Equal(["order_id", "branch"], multi.ToColumns);
+        Assert.False(multi.Nullable);
+        Assert.True(Assert.Single(catalog.ForeignKeys, k => k.FromOid == item.Oid && k.ToOid != orders.Oid).Nullable);
+        Assert.Single(catalog.ForeignKeys, k => k.FromOid == catalog.Find(null, "log_p")!.Oid);
+        Assert.Equal(3, catalog.ForeignKeys.Count);
+
+        // gợi ý JOIN dựng từ khoá thật chạy được
+        var join = SqlCompletion.Suggest("SELECT * FROM order_item oi JOIN ", 33, catalog)!.Items.First(i => i.Kind == CompletionKind.Join);
+        Assert.Equal("orders o ON o.order_id = oi.order_id AND o.branch = oi.branch", join.Insert);
+        Assert.Equal(0L, await ScalarAsync("SELECT count(*) FROM (SELECT * FROM order_item oi JOIN " + join.Insert + ") x"));
+        var planner = new JoinPlanner(catalog, item);
+        foreach (var candidate in planner.Candidates())
+        {
+            planner.Add(candidate);
+        }
+        Assert.Contains("JOIN master.product p ON p.product_id = oi.product_id", planner.Sql(true), StringComparison.Ordinal);
+        Assert.Equal(0L, await ScalarAsync("SELECT count(*) FROM (" + planner.Sql(true).TrimEnd(';') + ") x"));
+    }
 }
