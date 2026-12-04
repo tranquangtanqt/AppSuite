@@ -184,6 +184,9 @@ public sealed partial class ServerLogViewModel : ObservableObject
     [ObservableProperty]
     private bool _hideOwn = true;
 
+    [ObservableProperty]
+    private bool _hideSystem = true;
+
     /// <summary>Ô Từ: giờ bắt đầu (gồm cả mốc); trống = không giới hạn.</summary>
     [ObservableProperty]
     private string _fromText = string.Empty;
@@ -286,6 +289,7 @@ public sealed partial class ServerLogViewModel : ObservableObject
     partial void OnClientTextChanged(string value) => ApplyFilter();
 
     partial void OnHideOwnChanged(bool value) => ApplyFilter();
+    partial void OnHideSystemChanged(bool value) => ApplyFilter();
 
     partial void OnFromTextChanged(string value) => ApplyTimeFilter();
 
@@ -701,7 +705,8 @@ public sealed partial class ServerLogViewModel : ObservableObject
     }
 
     private LogFilter CurrentFilter() => new(Kinds.Where(k => k.IsChecked).Select(k => k.Kind).ToHashSet(),
-        SearchText, UserText, DatabaseText, ClientText, HideOwn, Bound(FromText).Bound, Bound(ToText).Bound);
+        SearchText, UserText, DatabaseText, ClientText, HideOwn, HideSystem, Bound(FromText).Bound, Bound(ToText).Bound);
+
 
     /// <summary>Chép tên bảng của các câu INSERT / UPDATE / DELETE đang hiện, theo thứ tự chạy: giờ ⇥ lệnh ⇥ bảng.</summary>
     [RelayCommand]

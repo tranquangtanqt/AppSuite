@@ -116,7 +116,8 @@
         <!-- Lọc: chữ trong SQL / thông báo, user, database, máy / ứng dụng; nút Loại (ô tích từng loại + ẩn câu của DbTools) -->
         <shared:WrapPanel Grid.Row="2" Spacing="8">
             <TextBox Width="180" PlaceholderText="Tìm trong câu SQL / thông báo" Text="{x:Bind ViewModel.SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                     AutomationProperties.Name="Tìm trong SQL" />
+                     AutomationProperties.Name="Tìm trong SQL"
+                     ToolTipService.ToolTip="Tìm chuỗi bất kỳ (không phân biệt hoa thường). Toán tử mở rộng:&#x0a;• !từ_khoá : loại bỏ câu bắt đầu bằng từ khoá (vd: !-- FC)&#x0a;• !*từ_khoá : loại bỏ câu có chứa từ khoá (vd: !*pg_catalog)&#x0a;• ^từ_khoá : chỉ lấy câu bắt đầu bằng từ khoá (vd: ^WITH)&#x0a;• &gt;100ms : lọc theo thời gian chạy (&gt;, &gt;=, &lt;, &lt;=)&#x0a;Ghép nhiều điều kiện bằng dấu ; (vd: !-- FC; &gt;50ms)" />
             <TextBox Width="100" PlaceholderText="User" Text="{x:Bind ViewModel.UserText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                      AutomationProperties.Name="Lọc user" />
             <TextBox Width="110" PlaceholderText="Database" Text="{x:Bind ViewModel.DatabaseText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
@@ -146,6 +147,8 @@
                             <MenuFlyoutSeparator />
                             <CheckBox Content="Ẩn câu của DbTools" IsChecked="{x:Bind ViewModel.HideOwn, Mode=TwoWay}" AutomationProperties.AutomationId="LogHideOwn"
                                       ToolTipService.ToolTip="Ẩn các câu DbTools chạy để đọc log (application_name = AppSuite DbTools)" />
+                            <CheckBox Content="Ẩn truy vấn hệ thống" IsChecked="{x:Bind ViewModel.HideSystem, Mode=TwoWay}" AutomationProperties.AutomationId="LogHideSystem"
+                                      ToolTipService.ToolTip="Ẩn các câu đọc metadata của PostgreSQL / tool quản trị (pg_catalog, information_schema, pg_stat_*, pg_settings, current_database()...)" />
                         </StackPanel>
                     </Flyout>
                 </DropDownButton.Flyout>

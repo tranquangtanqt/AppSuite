@@ -566,24 +566,133 @@ public sealed class ServerLogReader(LogLinePrefix prefix)
         }
     }
 }
-/// <summary>Bộ lọc trang Nhật ký server: loại, chữ trong SQL / thông báo, user, database, máy / IP / ứng dụng (đều chứa,
-/// không phân biệt hoa thường), ẩn câu của chính DbTools, giờ Từ (gồm cả mốc) / Đến (gồm cả phút / giây của mốc); có lọc giờ
-/// thì dòng không có giờ bị ẩn.</summary>
-public sealed record LogFilter(IReadOnlySet<LogKind> Kinds, string Text = "", string User = "", string Database = "", string Client = "",
-    bool HideOwn = true, LogTimeBound? From = null, LogTimeBound? To = null)
+/// <summary>Bộ lọc trang Nhật ký server: loại, chữ trong SQL / thông báo (hỗ trợ !tiền_tố, !*chứa, ^tiền_tố, >100ms, ghép bằng dấu ;),
+/// user, database, máy / IP / ứng dụng (đều chứa, không phân biệt hoa thường), ẩn câu của chính DbTools,
+/// giờ Từ (gồm cả mốc) / Đến (gồm cả phút / giây của mốc); có lọc giờ thì dòng không có giờ bị ẩn.</summary>
+public sealed partial record LogFilter(IReadOnlySet<LogKind> Kinds, string Text = "", string User = "", string Database = "", string Client = "",
+    bool HideOwn = true, bool HideSystem = true, LogTimeBound? From = null, LogTimeBound? To = null)
 {
+    [GeneratedRegex(@"^(?<op>>=|<=|>|<)\s*(?<val>\d+(?:\.\d+)?)\s*ms$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex DurationFilterRegex();
+
+    [GeneratedRegex(@"\b(?:pg_catalog|information_schema|pg_stat_\w+|pg_settings|pg_class|pg_namespace|pg_attribute|pg_type|pg_proc|pg_roles|pg_database|pg_tables|pg_views|pg_indexes|pg_ls_logdir|pg_read_binary_file|pg_current_logfile|current_database)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SystemObjectRegex();
+
     public bool Matches(LogEntry e) =>
         Kinds.Contains(e.Kind)
-        && !(HideOwn && e.App == ServerLogParser.OwnApp)
+        && !(HideOwn && IsOwnEntry(e))
+        && !(HideSystem && IsSystemEntry(e))
         && (From is null || e.At >= From.Start)
         && (To is null || e.At < To.End)
         && Has(e.User, User)
         && Has(e.Database, Database)
         && (Has(e.Client, Client) || Has(e.App, Client))
-        && (Has(e.Sql, Text) || Has(e.Message, Text) || Has(e.Detail, Text));
+        && MatchText(e, Text);
+
+    private static bool IsOwnEntry(LogEntry e)
+    {
+        if (e.App == ServerLogParser.OwnApp)
+        {
+            return true;
+        }
+        // Dự phòng khi log_line_prefix không có %a (vd chỉ có %t): nhận diện qua đặc trưng câu đọc log của DbTools
+        if (e.App.Length == 0 && e.Sql.Length > 0)
+        {
+            return e.Sql.Contains("pg_read_binary_file(current_setting('log_directory')", StringComparison.Ordinal)
+                || e.Sql.Contains("pg_current_logfile('stderr')", StringComparison.Ordinal)
+                || e.Sql.Contains("pg_ls_logdir()", StringComparison.Ordinal)
+                || e.Sql.Contains("pg_has_role(current_user, 'pg_monitor'", StringComparison.Ordinal)
+                || e.Sql.Contains("FROM pg_settings WHERE name = ANY($1)", StringComparison.Ordinal);
+        }
+        return false;
+    }
+    private static bool IsSystemEntry(LogEntry e) =>
+       e.Sql.Length > 0 && SystemObjectRegex().IsMatch(e.Sql);
+
+    private static bool MatchText(LogEntry e, string filter)
+    {
+        if (string.IsNullOrWhiteSpace(filter))
+        {
+            return true;
+        }
+
+        // e.Text = e.Sql nếu có, ngược lại = e.Message -> dùng để xét tiền tố đầu câu (^ và !)
+        var head = e.Text.AsSpan().TrimStart();
+
+        foreach (var rawTerm in filter.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            // 1. Lọc thời gian chạy: >100ms, >=500ms, <10ms, <=5.5ms
+            if ((rawTerm[0] is '>' or '<') && DurationFilterRegex().Match(rawTerm) is { Success: true } dm
+                && double.TryParse(dm.Groups["val"].ValueSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out var targetMs))
+            {
+                if (e.DurationMs is not { } actualMs)
+                {
+                    return false; // Dòng không có duration thì ẩn khi đang lọc thời gian
+                }
+                var pass = dm.Groups["op"].Value switch
+                {
+                    ">" => actualMs > targetMs,
+                    ">=" => actualMs >= targetMs,
+                    "<" => actualMs < targetMs,
+                    "<=" => actualMs <= targetMs,
+                    _ => true,
+                };
+                if (!pass)
+                {
+                    return false;
+                }
+                continue;
+            }
+
+            // 2. Phủ định chứa ở bất kỳ đâu: !*từ_khoá
+            if (rawTerm.StartsWith("!*", StringComparison.Ordinal))
+            {
+                var excludedSub = rawTerm.AsSpan(2).Trim();
+                if (!excludedSub.IsEmpty && (Contains(e.Sql, excludedSub) || Contains(e.Message, excludedSub) || Contains(e.Detail, excludedSub)))
+                {
+                    return false;
+                }
+                continue;
+            }
+
+            // 3. Phủ định tiền tố đầu câu: !từ_khoá
+            if (rawTerm.StartsWith('!'))
+            {
+                var excludedPrefix = rawTerm.AsSpan(1).TrimStart();
+                if (!excludedPrefix.IsEmpty && head.StartsWith(excludedPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                continue;
+            }
+
+            // 4. Khớp tiền tố đầu câu: ^từ_khoá
+            if (rawTerm.StartsWith('^'))
+            {
+                var requiredPrefix = rawTerm.AsSpan(1).TrimStart();
+                if (!requiredPrefix.IsEmpty && !head.StartsWith(requiredPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+                continue;
+            }
+
+            // 5. Tìm kiếm thông thường: chứa từ khoá ở bất kỳ đâu
+            if (!Has(e.Sql, rawTerm) && !Has(e.Message, rawTerm) && !Has(e.Detail, rawTerm))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private static bool Has(string value, string part) =>
         part.Trim().Length == 0 || value.Contains(part.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    private static bool Contains(string value, ReadOnlySpan<char> part) =>
+        value.AsSpan().Contains(part, StringComparison.OrdinalIgnoreCase);
 }
 
 /// <summary>Xuất các mục đang lọc: CSV (mở bằng CsvEditor / Excel) hoặc TXT (đúng các dòng log gốc).</summary>
