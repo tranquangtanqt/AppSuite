@@ -1,14 +1,15 @@
-using System.Collections.ObjectModel;
-using System.Collections.Specialized;
-using System.ComponentModel;
-using System.Globalization;
-using System.Text;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DbTools.Core;
 using DbTools.Models;
 using DbTools.Services;
 using Microsoft.Extensions.Logging;
+using System;
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
+using System.Globalization;
+using System.Text;
 
 namespace DbTools.ViewModels;
 
@@ -170,15 +171,19 @@ public sealed partial class ServerLogViewModel : ObservableObject
     private LogEntry? _detailEntry;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTextFilters))]
     private string _searchText = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTextFilters))]
     private string _userText = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTextFilters))]
     private string _databaseText = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTextFilters))]
     private string _clientText = string.Empty;
 
     [ObservableProperty]
@@ -189,10 +194,12 @@ public sealed partial class ServerLogViewModel : ObservableObject
 
     /// <summary>Ô Từ: giờ bắt đầu (gồm cả mốc); trống = không giới hạn.</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTextFilters))]
     private string _fromText = string.Empty;
 
     /// <summary>Ô Đến: giờ kết thúc (gồm cả phút / giây của mốc); trống = không giới hạn.</summary>
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasTextFilters))]
     private string _toText = string.Empty;
 
     [ObservableProperty]
@@ -214,6 +221,9 @@ public sealed partial class ServerLogViewModel : ObservableObject
     public string TimeHeaderTip => NewestFirst
         ? "Đang xếp mới nhất trước - bấm để xếp cũ nhất trước"
         : "Đang xếp cũ nhất trước (thứ tự trong file) - bấm để xếp mới nhất trước";
+    public bool HasTextFilters =>
+    SearchText.Length > 0 || UserText.Length > 0 || DatabaseText.Length > 0
+    || ClientText.Length > 0 || FromText.Length > 0 || ToText.Length > 0;
 
     partial void OnNewestFirstChanged(bool value)
     {
@@ -221,6 +231,29 @@ public sealed partial class ServerLogViewModel : ObservableObject
         AppState.SaveSettings();
         ApplyFilter();
         ScrollToEndRequested?.Invoke(this, EventArgs.Empty); // về phía dòng mới nhất
+    }
+
+    private bool _clearingFilters;
+    [RelayCommand]
+    private void ClearFilters()
+    {
+        _clearingFilters = true;
+        try
+        {
+            SearchText = string.Empty;
+            UserText = string.Empty;
+            DatabaseText = string.Empty;
+            ClientText = string.Empty;
+            FromText = string.Empty;
+            ToText = string.Empty;
+            FromInvalid = false;
+            ToInvalid = false;
+        }
+        finally
+        {
+            _clearingFilters = false;
+        }
+        ApplyFilter();
     }
 
     [RelayCommand]
@@ -280,20 +313,20 @@ public sealed partial class ServerLogViewModel : ObservableObject
         }
     }
 
-    partial void OnSearchTextChanged(string value) => ApplyFilter();
+    partial void OnSearchTextChanged(string value) { if (!_clearingFilters) ApplyFilter(); }
 
-    partial void OnUserTextChanged(string value) => ApplyFilter();
+    partial void OnUserTextChanged(string value) { if (!_clearingFilters) ApplyFilter(); }
 
-    partial void OnDatabaseTextChanged(string value) => ApplyFilter();
+    partial void OnDatabaseTextChanged(string value) { if (!_clearingFilters) ApplyFilter(); }
 
-    partial void OnClientTextChanged(string value) => ApplyFilter();
+    partial void OnClientTextChanged(string value) { if (!_clearingFilters) ApplyFilter(); }
+
+    partial void OnFromTextChanged(string value) { if (!_clearingFilters) ApplyTimeFilter(); }
+
+    partial void OnToTextChanged(string value) { if (!_clearingFilters) ApplyTimeFilter(); }
 
     partial void OnHideOwnChanged(bool value) => ApplyFilter();
     partial void OnHideSystemChanged(bool value) => ApplyFilter();
-
-    partial void OnFromTextChanged(string value) => ApplyTimeFilter();
-
-    partial void OnToTextChanged(string value) => ApplyTimeFilter();
 
     /// <summary>Lọc lại theo ô Từ / Đến; gõ sai cách thì ô viền đỏ + chân trang gợi ý cách gõ, mốc Từ trước phần đã đọc thì nhắc
     /// đọc nhiều hơn.</summary>
@@ -765,6 +798,53 @@ public sealed partial class ServerLogViewModel : ObservableObject
         var on = Kinds.Count(k => k.IsChecked);
         KindsSummary = $"Loại: {(on == Kinds.Count ? "tất cả" : $"{on}/{Kinds.Count}")}{(HideOwn ? string.Empty : " + DbTools")}";
     }
+
+    /// <summary>Trích xuất tiền tố đầu dòng để tạo bộ lọc loại trừ (vd: "-- FC_MESSAGE_QUEUE" hoặc "WITH f AS").</summary>
+    public string ExtractExcludePrefix(LogEntry entry)
+    {
+        var text = entry.Text.AsSpan().TrimStart();
+        if (text.IsEmpty) return string.Empty;
+
+        // Lấy tối đa dòng đầu tiên (tránh dính ký tự xuống dòng \r\n làm hỏng chuỗi SearchText)
+        var lineEnd = text.IndexOfAny('\r', '\n');
+        var firstLine = (lineEnd >= 0 ? text[..lineEnd] : text).Trim();
+        if (firstLine.IsEmpty) return string.Empty;
+
+        // Nếu là comment SQL (vd: "-- FC_MESSAGE_QUEUE_SELECT_01 ..."): lấy "-- " + token định danh đầu tiên
+        if (firstLine.StartsWith("--"))
+        {
+            var afterDash = firstLine[2..].TrimStart();
+            var endToken = afterDash.IndexOfAny(new[] { ' ', '\t', '(', ';', ':' });
+            var token = endToken > 0 ? afterDash[..endToken] : afterDash;
+            if (token.Length > 40) token = token[..40];
+            return token.IsEmpty ? "--" : $"-- {token}";
+        }
+
+        // Câu SQL thông thường: lấy tối đa 2 từ đầu tiên (vd: "SELECT count(*)", "WITH f", "INSERT INTO")
+        var words = firstLine.ToString().Split([' ', '\t', '('], StringSplitOptions.RemoveEmptyEntries);
+        var prefix = words.Length >= 2 ? $"{words[0]} {words[1]}" : words[0];
+        return prefix.Length > 35 ? prefix[..35] : prefix;
+    }
+
+    /// <summary>Nối thêm điều kiện loại trừ tiền tố vào SearchText (tự động thêm dấu ; nếu cần).</summary>
+    public void ExcludeRowPrefix(LogEntry entry)
+    {
+        var prefix = ExtractExcludePrefix(entry);
+        if (prefix.Length == 0) return;
+
+        var term = $"!{prefix}";
+        var current = SearchText.Trim();
+
+        if (current.Length == 0)
+        {
+            SearchText = term;
+        }
+        else if (!current.Contains(term, StringComparison.OrdinalIgnoreCase))
+        {
+            SearchText = current.EndsWith(';') ? $"{current} {term}" : $"{current}; {term}";
+        }
+    }
+
 
     private static string DetailOf(LogEntry e)
     {

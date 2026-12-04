@@ -153,6 +153,15 @@
                     </Flyout>
                 </DropDownButton.Flyout>
             </DropDownButton>
+            <Button Command="{x:Bind ViewModel.ClearFiltersCommand}"
+                Visibility="{x:Bind views:Ui.VisibleIf(ViewModel.HasTextFilters), Mode=OneWay}"
+                AutomationProperties.AutomationId="LogClearFilters"
+                ToolTipService.ToolTip="Xoá nhanh nội dung các ô Tìm kiếm, User, Database, Máy / IP và Từ / Đến giờ">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon Glyph="&#xE894;" FontSize="12" />
+                    <TextBlock Text="Xoá lọc" />
+                </StackPanel>
+            </Button>
         </shared:WrapPanel>
 
         <Border Grid.Row="3" BorderThickness="1" CornerRadius="4" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
@@ -191,7 +200,19 @@
                     </ListView.ItemContainerStyle>
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="vm:LogRow">
-                            <Grid ColumnSpacing="10" AutomationProperties.Name="{x:Bind Text}">
+                            <Grid ColumnSpacing="10" Background="Transparent" AutomationProperties.Name="{x:Bind Text}">
+                                <Grid.ContextFlyout>
+                                    <MenuFlyout Opening="RowMenu_Opening">
+                                        <MenuFlyoutItem Text="Ẩn câu bắt đầu giống dòng này" Icon="Filter" Click="ExcludePrefix_Click" />
+                                        <MenuFlyoutSeparator />
+                                        <MenuFlyoutItem Click="FilterUser_Click" />
+                                        <MenuFlyoutItem Click="FilterDb_Click" />
+                                        <MenuFlyoutItem Click="FilterClient_Click" />
+                                        <MenuFlyoutSeparator />
+                                        <MenuFlyoutItem Click="FilterFromTime_Click" />
+                                        <MenuFlyoutItem Click="FilterToTime_Click" />
+                                    </MenuFlyout>
+                                </Grid.ContextFlyout>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="104" />
                                     <ColumnDefinition Width="64" />
